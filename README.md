@@ -25,7 +25,9 @@ Type `/hw check` to see the current aspect, pet, tracking, and ammo status. See 
 
 ### Aspects
 
-*Screenshot coming soon.*
+![Aspect reminder settings for open world, resting areas, dungeons, and raids](screenshots/aspect-settings.png)
+
+![Glowing Aspect of the Hawk reminder icon](screenshots/hawk-reminder.png)
 
 ### Auto Tracking
 
@@ -37,7 +39,7 @@ Type `/hw check` to see the current aspect, pet, tracking, and ammo status. See 
 
 ### Ammunition
 
-*Screenshot coming soon.*
+![HunterWatch low ammunition warning in the WoW chat window](screenshots/ammunition-warning.png)
 
 ## Development
 
