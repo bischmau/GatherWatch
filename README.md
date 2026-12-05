@@ -21,10 +21,6 @@ Track the creatures you are fighting, keep your pet happy, and get a warning bef
 
 Type `/hw check` to see the current aspect, pet, tracking, and ammo status. See the [add-on guide](HunterWatch/README.txt) for more details.
 
-## Disclaimer
-
-HunterWatch was developed with assistance from OpenAI Codex. Warnings and tracking are provided without a guarantee of accuracy. WoW Forever can hide buff and target data, particularly in PvP.
-
 ## Screenshots
 
 ### Aspects
@@ -42,3 +38,7 @@ HunterWatch was developed with assistance from OpenAI Codex. Warnings and tracki
 ### Ammunition
 
 *Screenshot coming soon.*
+
+## Development
+
+HunterWatch was developed with assistance from OpenAI Codex.
