@@ -2,7 +2,7 @@
 
 **Hunter Reminders for World of Warcraft: Forever**
 
-Keep up the right Aspekts, track creatures you are fighting, keep your pet happy, and get a warning before your ammunition runs out. HunterWatch is a standalone add-on for hunters with English options and notifications.
+Keep up the right aspects, track creatures you are fighting, keep your pet happy, and get a warning before your ammunition runs out. HunterWatch is a standalone add-on for hunters with English options and notifications.
 
 ## Installation
 
