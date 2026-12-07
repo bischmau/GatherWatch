@@ -15,25 +15,40 @@ end
 
 Watch.icon = "Interface\\Icons\\INV_Weapon_Bow_07"
 Watch.contexts = {
-    {"world", "Open world"}, {"resting", "City / Inn (resting)"},
+    {"world", "Open world"}, {"capital", "Capital city"},
     {"party", "Dungeon"}, {"raid", "Raid"}, {"pvp", "Battleground / Arena"},
 }
 local aspectDefaults = {
-    world = "off", resting = "off", party = 13165, raid = 13165,
+    world = "off", capital = "off", party = 13165, raid = 13165, combatAspect = "off",
 }
 local defaults = {
     combatOnly = true, hideMounted = true, aspectSound = true, trueshotReminder = true,
+    muteCheetahWarning = false,
+    raidWarningDuration = 6,
     battlegroundHawkReminder = true,
-    autoTrack = true, trackNPCs = false, combatTrack = false, pvpTracking = "humanoids",
-    trackingLocked = false, trackingDelayMs = 1000,
+    battlegroundTrueshotReminder = true,
+    autoTrack = true, trackNonAttackable = false, combatTrack = false, pvpTracking = "humanoids",
+    trackingLocked = false, trackingDelayMs = 1000, trackOnInstanceEntry = true,
     feignAlert = true, feignSound = true, ammoAlert = true, ammoSound = true,
     ammoOutOfCombatOnly = true,
-    petPresenceAlert = false, petHappinessAlert = true, petGrowlAlert = true, petSound = true,
-    ammoThreshold = 1000, iconSize = 44, x = 0, y = 160,
+    petPresenceAlert = false, petHealthAlert = false, petHappinessAlert = true, petGrowlAlert = true, petSound = true,
+    petHealthThreshold = 25,
+    ammoThreshold = 0, iconSize = 44, x = 0, y = 160,
+    raidCheck = true, raidFoodID = 250072, raidFlaskID = 13511, raidElixirID = 13452,
+    raidFoodMinimum = 20, raidFlaskMinimum = 2, raidElixirMinimum = 5, raidAmmoMinimum = 1600,
+    raidWaterMinimum = 20, raidHealingPotionMinimum = 5, raidManaPotionMinimum = 5,
+    raidDurabilityMinimum = 75, raidEquipmentSet = -1,
 }
 Watch.criticalAmmoThreshold = 400
+Watch.maxAutomaticAmmoThreshold = 1000
 Watch.numericRanges = {
-    ammoThreshold = {1, 10000},
+    petHealthThreshold = {1, 100},
+    raidWarningDuration = {4, 15},
+    ammoThreshold = {0, 10000},
+    raidFoodID = {0, 9999999}, raidFlaskID = {0, 9999999}, raidElixirID = {0, 9999999},
+    raidFoodMinimum = {0, 1000}, raidFlaskMinimum = {0, 1000}, raidElixirMinimum = {0, 1000},
+    raidWaterMinimum = {0, 1000}, raidHealingPotionMinimum = {0, 1000}, raidManaPotionMinimum = {0, 1000},
+    raidAmmoMinimum = {0, 10000}, raidDurabilityMinimum = {0, 100},
 }
 
 function Watch.DefaultValue(key)
@@ -42,12 +57,16 @@ end
 
 function Watch.ClampNumber(key, value)
     local range = Watch.numericRanges[key]
-    return math.max(range[1], math.min(range[2], math.floor(value)))
+    local minimum = range[1]
+    if key == "ammoThreshold" and value > 0 then minimum = Watch.criticalAmmoThreshold + 1 end
+    return math.max(minimum, math.min(range[2], math.floor(value)))
 end
 Watch.trackingDelays = {500, 1000, 2000}
 Watch.iconSizes = {24, 32, 40, 44, 48, 56, 64, 72, 80}
 local trueshotID = 19506
-local trueshotRanks = {[19506] = true, [20905] = true, [20906] = true}
+local trueshotRanks = {
+    [1299346] = true, [1299348] = true, [19506] = true, [20905] = true, [20906] = true,
+}
 local knowsTrueshot
 local aspectIDs = {13165, 13163, 5118, 13159, 13161, 20043, 34074, 61846, 82661, 109260}
 local aspectLabels = {
@@ -57,6 +76,10 @@ local aspectLabels = {
     [34074] = "Aspect of the Viper", [61846] = "Aspect of the Dragonhawk",
     [82661] = "Aspect of the Fox", [109260] = "Aspect of the Iron Hawk",
 }
+local function shortAspectName(id)
+    local name = aspectLabels[id]
+    return name and (name:gsub("^Aspect of the ", ""))
+end
 local rankedAspects = {
     [14318] = 13165, [14319] = 13165, [14320] = 13165, [14321] = 13165,
     [14322] = 13165, [25296] = 13165, [27044] = 13165, [49051] = 13165, [49052] = 13165,
@@ -95,9 +118,12 @@ local function refreshSpells()
             end
         end
     end
-    knowsTrueshot = learned[spellName(trueshotID)]
+    local mendPetName = spellName(136)
+    Watch.mendPetSpell = (learned[mendPetName] or safe(C_SpellBook.IsSpellKnown, 136)
+        or safe(IsPlayerSpell, 136) or safe(IsSpellKnown, 136)) and mendPetName or nil
+    knowsTrueshot = false
     for id in pairs(trueshotRanks) do
-        knowsTrueshot = knowsTrueshot or safe(C_SpellBook.IsSpellKnown, id)
+        knowsTrueshot = knowsTrueshot or learned[spellName(id)] or safe(C_SpellBook.IsSpellKnown, id)
             or safe(IsPlayerSpell, id) or safe(IsSpellKnown, id)
     end
     for _, id in ipairs(aspectIDs) do
@@ -133,15 +159,18 @@ hud:SetMovable(true)
 hud:RegisterForDrag("LeftButton")
 local aspectIcon = hud:CreateTexture(nil, "ARTWORK")
 aspectIcon:SetAllPoints()
-local ok, proc = pcall(CreateFrame, "Frame", nil, hud, "ActionButtonSpellAlertTemplate")
-local pulse
-if ok and proc and proc.ProcStartAnim and proc.ProcLoop then
-    proc:SetPoint("CENTER", hud, "CENTER")
+local function createAlertGlow(parent)
+    local ok, glow = pcall(CreateFrame, "Frame", nil, parent, "ActionButtonSpellAlertTemplate")
+    if not ok or not glow then return end
+    glow:Hide()
+    if not glow.ProcStartAnim or not glow.ProcLoop then return end
+    glow:SetPoint("CENTER", parent, "CENTER")
+    return glow
+end
 
-    proc:Hide()
-else
-    if ok and proc then proc:Hide() end
-    proc = nil
+local proc = createAlertGlow(hud)
+local pulse
+if not proc then
     pulse = aspectIcon:CreateAnimationGroup()
     pulse:SetLooping("BOUNCE")
     local fade = pulse:CreateAnimation("Alpha")
@@ -182,25 +211,112 @@ hud:SetScript("OnDragStop", function(self)
     placeHUD()
 end)
 
-local activeAspect, previewAspect, pendingAspect, activeTrueshot
+local activeAspect, pendingAspect, activeTrueshot
+local aspectTooltipRule, aspectTooltipReason
+local aspectTooltipFonts = {}
 local dismissedAspect, dismissedContext
 local unlocked = false
 local dismountUntil = 0
+local lastVisibleReminderIcon
+local function reminderHiddenByMount()
+    return db.hideMounted and (IsMounted() or GetTime() < dismountUntil)
+end
+
+local function restoreAspectTooltipFonts()
+    for line, font in pairs(aspectTooltipFonts) do
+        line:SetFont(unpack(font))
+    end
+    wipe(aspectTooltipFonts)
+end
+
+local function shrinkAspectTooltipLine(index, amount)
+    local line = _G[GameTooltip:GetName() .. "TextLeft" .. index]
+    if not line then return end
+    local path, size, flags = line:GetFont()
+    if not path or not size or size <= 8 then return end
+    aspectTooltipFonts[line] = {path, size, flags}
+    line:SetFont(path, math.max(8, size - amount), flags)
+end
+
+local function hideAspectTooltip(self)
+    if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+end
+
+local function showAspectTooltip(self)
+    if not pendingAspect or unlocked or reminderHiddenByMount() then return end
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:ClearLines()
+    local required = (shortAspectName(pendingAspect) or "Aspect") .. " required"
+    GameTooltip:AddLine(required)
+    local detail = aspectTooltipReason or aspectTooltipRule
+    if aspectTooltipRule and aspectTooltipReason then
+        detail = aspectTooltipRule .. " · " .. aspectTooltipReason
+    end
+    if detail then GameTooltip:AddLine(detail, 1, 1, 1, true) end
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("LMB: Dismiss alert", 0.75, 0.75, 0.75, true)
+    shrinkAspectTooltipLine(1, 2)
+    shrinkAspectTooltipLine(GameTooltip:NumLines(), 1)
+    GameTooltip:Show()
+end
+
+GameTooltip:HookScript("OnTooltipCleared", restoreAspectTooltipFonts)
+GameTooltip:HookScript("OnHide", restoreAspectTooltipFonts)
+hud:SetScript("OnEnter", showAspectTooltip)
+hud:SetScript("OnLeave", hideAspectTooltip)
+hud:SetScript("OnHide", hideAspectTooltip)
+
 local function render()
-    local moveIcon = unlocked and (safe(C_Spell.GetSpellTexture, 13165) or Watch.icon)
-    local hideReminder = db.hideMounted and (IsMounted() or GetTime() < dismountUntil)
-    local texture = previewAspect or moveIcon
+    local moveIcon = unlocked and Watch.icon
+    local hideReminder = reminderHiddenByMount()
+    local texture = moveIcon
     if not texture and not hideReminder then texture = activeAspect or activeTrueshot end
+    if unlocked or hideReminder or not activeAspect then hideAspectTooltip(hud) end
     if texture then aspectIcon:SetTexture(texture) end
     hud:SetShown(not not texture)
-    hud:EnableMouse(unlocked or (activeAspect ~= nil and not hideReminder and previewAspect == nil))
+    hud:EnableMouse(unlocked or (activeAspect ~= nil and not hideReminder))
     animateAlert(not not texture)
 end
 
-local function announce(alert, message, chatMessage, sound)
-    local text = ("HunterWatch %s: %s"):format(alert, message)
-    RaidNotice_AddMessage(RaidWarningFrame, text, ChatTypeInfo.RAID_WARNING, 6)
-    DEFAULT_CHAT_FRAME:AddMessage("HunterWatch: " .. chatMessage, 1, 1, 1)
+local testPrefix = "Test · "
+local warningYellow = "|cffffff00"
+local chatIndentMeasure
+
+local function alignChatDetails(prefix, message)
+    if not message:find("\n", 1, true) then return message end
+    local frame = DEFAULT_CHAT_FRAME
+    local font, size, flags = frame:GetFont()
+    if not font or not size then return message end
+    if not chatIndentMeasure then
+        chatIndentMeasure = frame:CreateFontString(nil, "OVERLAY")
+        chatIndentMeasure:Hide()
+    end
+    chatIndentMeasure:SetFont(font, size, flags)
+    chatIndentMeasure:SetText(prefix .. "|")
+    local prefixWidth = chatIndentMeasure:GetStringWidth()
+    chatIndentMeasure:SetText("|")
+    local markerWidth = chatIndentMeasure:GetStringWidth()
+    chatIndentMeasure:SetText(" |")
+    local space = chatIndentMeasure:GetStringWidth() - markerWidth
+    if space <= 0 then return message end
+    local inset = 14 / frame:GetEffectiveScale()
+    local indent = math.max(0, math.floor((prefixWidth - markerWidth - inset) / space + 0.5)) + 2
+    return (message:gsub("\n", "\n" .. string.rep(" ", indent)))
+end
+
+local function chatWarning(category, message, prefixColor, test)
+    local prefix = "HW - " .. category .. ":"
+    local testText = test and testPrefix or ""
+    message = alignChatDetails(testText .. prefix .. " ", message)
+    local testLabel = test and ("|cff9a9a9a" .. testText .. "|r") or ""
+    DEFAULT_CHAT_FRAME:AddMessage(testLabel .. (prefixColor or warningYellow) .. prefix .. "|r " .. message, 1, 1, 1)
+end
+
+local function announce(category, message, chatMessage, sound, test)
+    local title = category .. " Alert"
+    local text = title .. ": " .. message
+    RaidWarningUtil.AddMessage((test and testPrefix or "") .. text, ChatTypeInfo.RAID_WARNING, db.raidWarningDuration)
+    chatWarning(title, chatMessage, nil, test)
     ping(sound)
 end
 
@@ -219,33 +335,28 @@ end
 
 local function expectedAspect()
     local context = Watch.Context()
+    if context == "inn" then return "off" end
     if context == "pvp" then
         local _, instanceType = IsInInstance()
-        return instanceType == "pvp" and db.battlegroundHawkReminder and 13165 or "off"
+        return instanceType == "pvp" and db.battlegroundHawkReminder and 13165 or "off",
+            "Battleground"
+    end
+    if db.combatAspect ~= "off" and InCombatLockdown() then return db.combatAspect, "Combat" end
+    for _, row in ipairs(Watch.contexts) do
+        if row[1] == context then return db[context], row[2] end
     end
     return db[context]
 end
 
-local previewTimer
+local function aspectSoundEnabled(expected)
+    return db.aspectSound and (expected ~= 5118 or not db.muteCheetahWarning)
+end
+
 function Watch.Test(kind)
     if kind == "feign" then
-        announce("Feign Death Alert", feignMessage .. " (test)", "Test · " .. feignChat, db.feignSound)
-    elseif kind == "pet" then
-        announce("Pet Alert", "Pet below Happy (test)", "Test · Feed your pet to reach Happy (125% damage).", db.petSound)
+        announce("Feign", feignMessage, feignChat, db.feignSound, true)
     elseif kind == "ammo" then
-        announce("Ammo Alert", "50 shots left (test)", "Test · You have 50 shots left in your ammo bag.", db.ammoSound)
-    else
-        local texture = aspectTexture(expectedAspect())
-        if not texture then return end
-        if previewTimer then previewTimer:Cancel() end
-        previewAspect = texture
-        ping(db.aspectSound)
-        render()
-        previewTimer = C_Timer.NewTimer(4, function()
-            previewAspect = nil
-            previewTimer = nil
-            render()
-        end)
+        announce("Ammo", "50 shots left", "You have 50 shots left in your ammo bag.", db.ammoSound, true)
     end
 end
 function Watch.SetIconSize()
@@ -265,11 +376,22 @@ function Watch.ResetPosition()
     placeHUD()
 end
 
+local capitalMaps = {
+    [1453] = true, -- Stormwind
+    [1454] = true, -- Orgrimmar
+    [1455] = true, -- Ironforge
+    [1456] = true, -- Thunder Bluff
+    [1457] = true, -- Darnassus
+    [1458] = true, -- Undercity
+}
+
 function Watch.Context()
     local _, kind = IsInInstance()
     if kind == "arena" or kind == "pvp" then return "pvp" end
     if kind == "raid" or kind == "party" then return kind end
-    if IsResting() then return "resting" end
+    local mapID = safe(C_Map.GetBestMapForUnit, "player")
+    if capitalMaps[mapID] then return "capital" end
+    if IsResting() then return "inn" end
     return "world"
 end
 
@@ -367,7 +489,24 @@ local function observedAspect()
 end
 
 local aspectSettlingUntil = 0
+local cheetahAfterCombatUntil = 0
+local aspectAfterZoneUntil = 0
+local wasIndoorsInCapital = false
+local cityCheetahGraceUntil = 0
+local cityCheetahTicker
+local cheetahInteractionTypes, openCheetahInteractions = {}, {}
+local cheetahAfterInteractionUntil = 0
+for _, interaction in ipairs({
+    "Gossip", "QuestGiver", "Merchant", "Vendor", "Trainer", "TalentMaster",
+    "SpecializationMaster", "Banker", "GuildBanker", "MailInfo", "Auctioneer",
+    "StableMaster", "TaxiNode", "Binder", "BattleMaster",
+}) do
+    local interactionType = Enum.PlayerInteractionType and Enum.PlayerInteractionType[interaction]
+    if interactionType then cheetahInteractionTypes[interactionType] = true end
+end
 local bgCheetahHint = false
+-- nil means unknown, false means no active aspect, and a number is an aspect ID.
+local combatAspectReading
 local wasMounted = false
 local recoveringFromDeath = false
 local reviveTimer
@@ -385,18 +524,59 @@ local function aspectAuraHidden(expected)
     return false
 end
 
-local function aspectStatus()
-    local expected = expectedAspect()
+local function isMountSpell(spellID)
+    if not spellID or not C_MountJournal then return false end
+    local mountID = safe(C_MountJournal.GetMountFromSpell, spellID)
+    return type(mountID) == "number" and mountID > 0
+end
+
+local function playerCastSpellID()
+    return select(9, UnitCastingInfo("player"))
+end
+
+local function aspectStatus(expected)
+    expected = expected or expectedAspect()
     if expected == "off" then return expected, "reminder disabled here" end
+    if expected == 5118 and next(openCheetahInteractions) then
+        return expected, "Cheetah reminder paused during interaction"
+    end
+    if expected == 5118 and GetTime() < cheetahAfterInteractionUntil then
+        return expected, "waiting to recheck Cheetah after interaction"
+    end
+    if expected == 5118 and Watch.Context() == "capital" then
+        if safe(IsIndoors) == true then return expected, "Cheetah reminder paused indoors in capital cities" end
+        if isMountSpell(safe(playerCastSpellID)) then return expected, "casting a mount" end
+        if GetTime() < cityCheetahGraceUntil then return expected, "waiting to mount" end
+    end
+    if expected == "any" and not Watch.hasAspect then return expected, "no learned aspect" end
+    if expected ~= "any" and not knownAspects[expected] then return expected, "required aspect not learned" end
     if safe(UnitIsDeadOrGhost, "player") then return expected, "player is dead" end
     if recoveringFromDeath then return expected, "waiting for buffs after revival" end
+    if GetTime() < aspectAfterZoneUntil then
+        return expected, "waiting to recheck aspect after changing zones"
+    end
+    if expected == 5118 and GetTime() < cheetahAfterCombatUntil and not InCombatLockdown() then
+        return expected, "waiting to recheck Cheetah after combat"
+    end
     if aspectAuraHidden(expected) then
+        if Watch.Context() ~= "pvp" and InCombatLockdown() and combatAspectReading ~= nil
+            and not reminderHiddenByMount()
+            and not safe(UnitOnTaxi, "player") and not safe(UnitInVehicle, "player") then
+            if combatAspectReading == false then
+                return expected, "No aspect at last readable check", true, false, "No aspect active"
+            end
+            if expected == "any" or expected == combatAspectReading then
+                return expected, "Required aspect at last readable check", false, true
+            end
+            return expected, "Different aspect at last readable check", true, false,
+                shortAspectName(combatAspectReading) .. " active"
+        end
         local _, instanceType = IsInInstance()
         if expected == 13165 and knownAspects[expected] and instanceType == "pvp"
             and bgCheetahHint
             and (not db.combatOnly or InCombatLockdown())
             and (not db.hideMounted or (not IsMounted() and GetTime() >= dismountUntil)) then
-            return expected, "Cheetah cast in battleground; aura data hidden by WoW", true
+            return expected, "Cheetah cast in battleground; aura data hidden by WoW", true, false, "Cheetah cast"
         end
         return expected, hiddenAuraStatus
     end
@@ -411,7 +591,8 @@ local function aspectStatus()
     end
     if pending then
         local reason = actual and (aspectLabels[actual] .. " active") or "waiting for aspect confirmation"
-        return expected, reason .. "; warning remains active", true
+        return expected, reason .. "; warning remains active", true, false,
+            actual and (shortAspectName(actual) .. " active") or "Waiting for confirmation"
     end
 
     if db.combatOnly and not InCombatLockdown() then return expected, "combat only" end
@@ -419,54 +600,120 @@ local function aspectStatus()
         return expected, "on a flight path or in a vehicle"
     end
     if settling then return expected, "aspect change settling" end
-    if expected == "any" and not Watch.hasAspect then return expected, "no learned aspect" end
-    if expected ~= "any" and not knownAspects[expected] then return expected, "required aspect not learned" end
     if actual == nil then return expected, "aspect data unavailable" end
     if actual then
-        return expected, ("%s active (%s), requested aspect missing"):format(aspectLabels[actual], source), true
+        return expected, ("%s active (%s), requested aspect missing"):format(aspectLabels[actual], source), true,
+            false, shortAspectName(actual) .. " active"
     end
-    return expected, source and "no active aspect (recent reading)" or "no active aspect", true
+    return expected, source and "no active aspect (recent reading)" or "no active aspect", true, false, "No aspect active"
 end
 
-local function trueshotStatus()
-    if not knowsTrueshot then return "not learned" end
-    if not db.trueshotReminder then return "reminder disabled" end
-    local _, instanceType = IsInInstance()
-    if instanceType == "arena" then return "reminder disabled in arenas" end
-    if auraHidden(trueshotID) then return hiddenAuraStatus end
-    if recoveringFromDeath or safe(UnitIsDeadOrGhost, "player") then
-        return "waiting until revival"
-    end
-    if db.hideMounted and (IsMounted() or GetTime() < dismountUntil) then return "mounted" end
-    if safe(UnitOnTaxi, "player") or safe(UnitInVehicle, "player") then return "on a flight path or in a vehicle" end
-
+local function readTrueshotAura()
     for id in pairs(trueshotRanks) do
-        if safe(C_UnitAuras.GetPlayerAuraBySpellID, id) then return "active" end
+        local aura = safe(C_UnitAuras.GetPlayerAuraBySpellID, id)
+        if aura then return aura end
     end
     local label = spellName(trueshotID)
-    if label and safe(C_UnitAuras.GetAuraDataBySpellName, "player", label, "HELPFUL") then
-        return "active"
+    local namedAura = label and safe(C_UnitAuras.GetAuraDataBySpellName, "player", label, "HELPFUL")
+    if namedAura then return namedAura end
+    for id in pairs(trueshotRanks) do
+        if auraHidden(id) then return nil, hiddenAuraStatus end
     end
     local auras = safe(C_UnitAuras.GetUnitAuras, "player", "HELPFUL")
-    if type(auras) ~= "table" then return "aura data unavailable" end
+    if type(auras) ~= "table" then return nil, "aura data unavailable" end
     local uncertain = false
     for _, value in ipairs(auras) do
         local aura = plain(value)
         local id = aura and plain(aura.spellId)
         local auraName = aura and plain(aura.name)
-        if trueshotRanks[id] or (label and auraName == label) then return "active" end
+        if trueshotRanks[id] or (label and auraName == label) then return aura end
         if not id and not auraName then uncertain = true end
     end
-    if uncertain then return "aura data unavailable" end
-    if instanceType ~= "pvp" and instanceType ~= "party" and not InCombatLockdown() then
-        return "missing; reminder only in battlegrounds, dungeons or combat"
+    if uncertain then return nil, "aura data unavailable" end
+    return false
+end
+
+local trueshotWasMissing = false
+local trueshotInstance
+
+local function trueshotStatus()
+    local _, instanceType = IsInInstance()
+    local blocked
+    if not knowsTrueshot then blocked = "not learned"
+    elseif not db.trueshotReminder then blocked = "reminder disabled"
+    elseif instanceType == "pvp" and not db.battlegroundTrueshotReminder then
+        blocked = "reminder disabled in battlegrounds"
+    elseif instanceType == "arena" then blocked = "reminder disabled in arenas"
+    elseif recoveringFromDeath or safe(UnitIsDeadOrGhost, "player") then blocked = "waiting until revival"
+    elseif db.hideMounted and (IsMounted() or GetTime() < dismountUntil) then blocked = "mounted"
+    elseif safe(UnitOnTaxi, "player") or safe(UnitInVehicle, "player") then blocked = "on a flight path or in a vehicle"
+    end
+    if blocked then
+        trueshotWasMissing = false
+        trueshotInstance = nil
+        return blocked
+    end
+
+    local inCombat = InCombatLockdown()
+    local inBattleground = instanceType == "pvp"
+    local useLastReading = inBattleground or (instanceType == "none" and inCombat)
+    local active, reason = readTrueshotAura()
+    if active ~= nil or not useLastReading then
+        trueshotWasMissing = (inBattleground or instanceType == "none") and active == false
+    end
+    if active then
+        trueshotInstance = plain(active.auraInstanceID)
+        return "active"
+    end
+    if active == nil then
+        if trueshotWasMissing then return "missing at last check; current aura data unavailable", true end
+        return reason
+    end
+    trueshotInstance = nil
+    if not inBattleground and instanceType ~= "party" and not inCombat then
+        return "missing; reminder inactive outside combat here"
     end
     return "missing", true
 end
 
 local function updateAspect()
-    local previousIcon = activeAspect or activeTrueshot
-    local expected, _, missing, satisfied = aspectStatus()
+    local context = Watch.Context()
+    if context == "capital" then
+        local indoors = safe(IsIndoors)
+        if indoors == false and wasIndoorsInCapital then
+            local mountGrace = 4
+            cityCheetahGraceUntil = GetTime() + mountGrace
+            if dismissedAspect == 5118 and dismissedContext == "capital" then
+                dismissedAspect, dismissedContext = nil, nil
+            end
+            C_Timer.After(mountGrace, updateAspect)
+        elseif indoors == true then
+            cityCheetahGraceUntil = 0
+        end
+        if indoors ~= nil then wasIndoorsInCapital = indoors end
+    else
+        wasIndoorsInCapital = false
+        cityCheetahGraceUntil = 0
+    end
+    local watchIndoors = context == "capital" and (db.capital == 5118 or db.combatAspect == 5118)
+    if watchIndoors and not cityCheetahTicker then
+        cityCheetahTicker = C_Timer.NewTicker(0.5, function()
+            local indoors = safe(IsIndoors)
+            if indoors ~= nil and indoors ~= wasIndoorsInCapital then updateAspect() end
+        end)
+    elseif not watchIndoors and cityCheetahTicker then
+        cityCheetahTicker:Cancel()
+        cityCheetahTicker = nil
+    end
+    if context == "pvp" or IsMounted() or recoveringFromDeath
+        or safe(UnitIsDeadOrGhost, "player") or safe(UnitOnTaxi, "player") then
+        combatAspectReading = nil
+    elseif Watch.hasAspect and not InCombatLockdown() and GetTime() >= aspectSettlingUntil
+        and not aspectAuraHidden("any") then
+        combatAspectReading = observedAspect()
+    end
+    local expected, tooltipRule = expectedAspect()
+    local _, _, missing, satisfied, tooltipReason = aspectStatus(expected)
     if not db.battlegroundHawkReminder or (satisfied and expected == 13165) then
         bgCheetahHint = false
     end
@@ -474,18 +721,27 @@ local function updateAspect()
         dismissedAspect, dismissedContext = nil, nil
     end
     local texture = missing and not dismissedAspect and aspectTexture(expected) or nil
+    local refreshTooltip = pendingAspect ~= expected or aspectTooltipReason ~= tooltipReason
+        or aspectTooltipRule ~= tooltipRule
     pendingAspect = texture and expected or nil
+    aspectTooltipRule = texture and tooltipRule or nil
+    aspectTooltipReason = texture and tooltipReason or nil
     activeAspect = texture
     local _, missingTrueshot = trueshotStatus()
     activeTrueshot = missingTrueshot and safe(C_Spell.GetSpellTexture, trueshotID) or nil
-    local icon = activeAspect or activeTrueshot
-    if icon and icon ~= previousIcon then ping(db.aspectSound) end
+    local icon = not reminderHiddenByMount() and (activeAspect or activeTrueshot) or nil
+    if icon and icon ~= lastVisibleReminderIcon then
+        ping(aspectSoundEnabled(activeAspect and expected))
+    end
+    lastVisibleReminderIcon = icon
     render()
+    if refreshTooltip and GameTooltip:IsShown() and GameTooltip:IsOwned(hud) then showAspectTooltip(hud) end
 end
 
 local function beginAspectRecovery()
     recoveringFromDeath = true
     bgCheetahHint = false
+    combatAspectReading = nil
     if reviveTimer then
         reviveTimer:Cancel()
         reviveTimer = nil
@@ -509,8 +765,9 @@ local function checkAfterRevive()
 end
 
 hud:SetScript("OnMouseUp", function(_, button)
-    if button ~= "LeftButton" or unlocked or previewAspect or not pendingAspect then return end
+    if button ~= "LeftButton" or unlocked or not pendingAspect then return end
     dismissedAspect, dismissedContext = pendingAspect, Watch.Context()
+    hideAspectTooltip(hud)
     if pendingAspect == 13165 and dismissedContext == "pvp" then bgCheetahHint = false end
     updateAspect()
 end)
@@ -519,7 +776,7 @@ local function updateMountState()
     local mounted = IsMounted()
     if wasMounted and not mounted then
         lastAspectAt = nil
-        local grace = expectedAspect() == 5118 and 2 or 0.45
+        local grace = expectedAspect() == 5118 and 4 or 0.45
         dismountUntil = GetTime() + grace
         aspectSettlingUntil = math.max(aspectSettlingUntil, dismountUntil)
         C_Timer.After(grace + 0.01, updateAspect)
@@ -534,26 +791,39 @@ local auraRecheck
 local function updatePlayerAuras(updateInfo)
     local update = plain(updateInfo)
     local removed = update and plain(update.removedAuraInstanceIDs)
-    if lastAspectInstance and removed then
-        for _, instance in ipairs(removed) do
-            if plain(instance) == lastAspectInstance then
+    if removed and (lastAspectInstance or trueshotInstance) then
+        for _, value in ipairs(removed) do
+            local instance = plain(value)
+            if instance and instance == trueshotInstance then
+                trueshotInstance = nil
+                local _, instanceType = IsInInstance()
+                trueshotWasMissing = instanceType == "none" or instanceType == "pvp"
+            end
+            if instance and instance == lastAspectInstance then
+                combatAspectReading = false
                 lastAspect, lastAspectAt, lastAspectSource = false, GetTime(), "aspect buff removed"
                 removedAspectInstance, lastAspectInstance = lastAspectInstance, nil
-                break
             end
         end
     end
 
     local added = update and plain(update.addedAuras)
+    local foundAspect
     for _, value in ipairs(added or {}) do
         local aura = plain(value)
         if aura and plain(aura.isHelpful) == true then
-            local aspect = aspectID(plain(aura.spellId)) or aspectByName[plain(aura.name)]
+            local spellID = plain(aura.spellId)
+            if trueshotRanks[spellID] then
+                trueshotInstance = plain(aura.auraInstanceID)
+                trueshotWasMissing = false
+            end
+            local aspect = not foundAspect and (aspectID(spellID) or aspectByName[plain(aura.name)])
             if aspect and (aspect ~= 13159 and aspect ~= 20043 or plain(aura.sourceUnit) == "player") then
                 lastAspect, lastAspectAt, lastAspectSource = aspect, GetTime(), "buff update"
+                combatAspectReading = aspect
                 lastAspectInstance = plain(aura.auraInstanceID)
                 removedAspectInstance = nil
-                break
+                foundAspect = true
             end
         end
     end
@@ -567,6 +837,7 @@ local function updatePlayerAuras(updateInfo)
 end
 
 local function checkAspectAfterCast(aspect)
+    combatAspectReading = aspect
     local _, instanceType = IsInInstance()
     if aspect == 13165 then
         bgCheetahHint = false
@@ -623,13 +894,12 @@ local function wantedTracking()
     local attackable = safe(UnitCanAttack, "player", "target")
     local isPlayer = safe(UnitIsPlayer, "target")
     if isPlayer == nil or attackable == nil then return nil, nil, "target data unavailable" end
-    if isPlayer then
-        if not attackable then return nil, nil, "player target is not attackable" end
+    if isPlayer and attackable then
         if not pvpTracking then return nil, nil, "PvP tracking disabled" end
         return pvpTracking, true, "hostile player"
     end
     if not db.autoTrack then return nil, nil, "target matching disabled" end
-    if not attackable and (not db.trackNPCs or safe(UnitPlayerControlled, "target") ~= false) then
+    if not attackable and not db.trackNonAttackable then
         return nil, nil, "target is not attackable"
     end
     if db.trackingLocked then return nil, nil, "creature tracking locked" end
@@ -641,13 +911,43 @@ local function wantedTracking()
     if not wanted then
         return nil, nil, (creature or typeID) and "no tracking for this type" or "creature type unavailable"
     end
-    return wanted, isPlayer, creature
+    return wanted, false, creature
+end
+
+local instanceEntryTracking = {
+    [33] = trackingIDs[6], -- Shadowfang Keep
+    [36] = trackingIDs[7], -- The Deadmines
+    [48] = trackingIDs[1], -- Wailing Caverns
+    [189] = trackingIDs[7], -- Scarlet Monastery
+    [209] = trackingIDs[7], -- Zul'Farrak
+    [229] = trackingIDs[2], -- Blackrock Spire
+    [230] = trackingIDs[7], -- Blackrock Depths
+    [249] = trackingIDs[2], -- Onyxia's Lair
+    [289] = trackingIDs[6], -- Scholomance
+    [329] = trackingIDs[6], -- Stratholme
+    [409] = trackingIDs[4], -- Molten Core
+    [469] = trackingIDs[2], -- Blackwing Lair
+    [533] = trackingIDs[6], -- Naxxramas
+}
+local appliedInstanceTracking
+
+local function trackingInstanceID()
+    return plain(select(8, GetInstanceInfo()))
 end
 
 local function updateTracking()
     generation = generation + 1
     local current = generation
     local _, instanceType = IsInInstance()
+    local instanceID
+    if instanceType == "party" or instanceType == "raid" then
+        instanceID = trackingInstanceID()
+        if instanceID and instanceID ~= appliedInstanceTracking then
+            appliedInstanceTracking = nil
+        end
+    else
+        appliedInstanceTracking = nil
+    end
     if instanceType == "arena" then return end
     local pvpHere = instanceType == "pvp"
     if inPvPInstance ~= pvpHere then
@@ -691,7 +991,12 @@ local function updateTracking()
         if pvpClearTimer then return end
         wipe(managedPvPTracking)
     end
-    if targetChangedAt and not pvpHere then
+    local preset
+    if instanceID ~= appliedInstanceTracking and db.trackOnInstanceEntry
+        and not db.trackingLocked and not InCombatLockdown() then
+        preset = instanceEntryTracking[instanceID]
+    end
+    if not preset and targetChangedAt and not pvpHere then
         local remaining = db.trackingDelayMs / 1000 - (GetTime() - targetChangedAt)
         if remaining > 0 then
             C_Timer.After(remaining + 0.01, function()
@@ -700,11 +1005,17 @@ local function updateTracking()
             return
         end
     end
-    local wanted, isPlayer = wantedTracking()
+    local wanted, isPlayer = preset, false
+    if not wanted then wanted, isPlayer = wantedTracking() end
     if not wanted then return end
 
     local function confirm(retry)
-        if current ~= generation or wantedTracking() ~= wanted then return end
+        if current ~= generation then return end
+        if preset then
+            if trackingInstanceID() ~= instanceID then return end
+        elseif wantedTracking() ~= wanted then
+            return
+        end
         local entries = trackingEntries()
         local entry = entries[wanted]
         if not entry then return end
@@ -723,6 +1034,7 @@ local function updateTracking()
 
     local entry = trackingEntries()[wanted]
     if not entry then return end
+    if preset then appliedInstanceTracking = instanceID end
     if pvpHere then managedPvPTracking[wanted] = true end
     if entry[2] then
         confirm(false)
@@ -755,14 +1067,16 @@ end
 
 local ammoStatus, warnedAmmo
 local countedAmmo, lowAmmoWarned, criticalAmmoWarned
-local function warnAmmo(status, ammo, message, chatMessage)
-    if status == ammoStatus and ammo == warnedAmmo then return end
+local homeAmmoGroup, groupAmmoPending
+local finishRaidCheckAfterAmmo
+local function warnAmmo(status, ammo, message, chatMessage, groupCheck)
+    if not groupCheck and status == ammoStatus and ammo == warnedAmmo then return end
     ammoStatus, warnedAmmo = status, ammo
-    announce("Ammo Alert", message, chatMessage, db.ammoSound)
+    announce("Ammo", message, chatMessage, db.ammoSound)
 end
 
 local function countAmmoInBags(ammo, bagSubclass)
-    local found, readable, total = false, true, 0
+    local found, readable, total, totalSlots = false, true, 0, 0
     for bag = Enum.BagIndex.Bag_1, Enum.BagIndex.Bag_4 do
         local slot = safe(C_Container.ContainerIDToInventoryID, bag)
         local bagItem = slot and safe(GetInventoryItemID, "player", slot)
@@ -773,6 +1087,7 @@ local function countAmmoInBags(ammo, bagSubclass)
                 if ammo then
                     local slots = safe(C_Container.GetContainerNumSlots, bag)
                     if not slots or slots == 0 then readable = false end
+                    totalSlots = totalSlots + (slots or 0)
                     for index = 1, slots or 0 do
                         local ok, info = pcall(C_Container.GetContainerItemInfo, bag, index)
                         if not ok or secret(info) then
@@ -791,73 +1106,122 @@ local function countAmmoInBags(ammo, bagSubclass)
             end
         end
     end
-    return found, readable and total or nil
+    return found, readable and total or nil, totalSlots
 end
 
-local function ammoSnapshot()
-    local ammo = safe(GetInventoryItemID, "player", INVSLOT_AMMO or 0)
+local function effectiveAmmoThreshold(ammo, slots)
+    if db.ammoThreshold > 0 then return db.ammoThreshold end
+    if not ammo or not slots or slots == 0 then return end
+    local stackSize = safe(C_Item.GetItemMaxStackSizeByID, ammo) or 200
+    return math.min(Watch.maxAutomaticAmmoThreshold, math.floor(slots * stackSize / 2))
+end
+
+local function rangedWeaponSubclass()
     local ranged = safe(GetInventoryItemID, "player", INVSLOT_RANGED or 18)
     local classID, subclass
     if ranged then
         local _, _, _, _, _, itemClass, itemSubclass = safe(C_Item.GetItemInfoInstant, ranged)
         classID, subclass = itemClass, itemSubclass
     end
-    if classID ~= 2 or (subclass ~= 2 and subclass ~= 3 and subclass ~= 18) then return false end
+    if classID == 2 and (subclass == 2 or subclass == 3 or subclass == 18) then return subclass end
+end
+
+local function ammoSnapshot()
+    local ammo = safe(GetInventoryItemID, "player", INVSLOT_AMMO or 0)
+    local subclass = rangedWeaponSubclass()
+    if not subclass then return false end
     local gun = subclass == 3
     local required = gun and "bullets" or "arrows"
     local bagName = gun and "ammo pouch" or "quiver"
     local bagSubclass = gun and Enum.ItemQuiverSubclass.Ammopouch or Enum.ItemQuiverSubclass.Quiver
-    local found, count = countAmmoInBags(ammo, bagSubclass)
+    local found, count, slots = countAmmoInBags(ammo, bagSubclass)
     if not found then return true, ammo end
     if not ammo then return true, nil, nil, required, false, bagName end
     local _, _, _, _, _, ammoClass, ammoSubclass = safe(C_Item.GetItemInfoInstant, ammo)
     local expectedSubclass = gun and 3 or 2
     local mismatch = ammoClass ~= nil and ammoSubclass ~= nil
         and (ammoClass ~= Enum.ItemClass.Projectile or ammoSubclass ~= expectedSubclass)
-    return true, ammo, count, required, mismatch, bagName
+    return true, ammo, count, required, mismatch, bagName, slots
 end
 
-local function updateAmmo()
+local function updateAmmoAlerts()
     if not db.ammoAlert then
         ammoStatus = nil
         countedAmmo, lowAmmoWarned, criticalAmmoWarned = nil, nil, nil
+        groupAmmoPending = nil
         return
     end
     if db.ammoOutOfCombatOnly and InCombatLockdown() then return end
-    local ranged, ammo, count, required, mismatch, bagName = ammoSnapshot()
+    local ranged, ammo, count, required, mismatch, bagName, slots = ammoSnapshot()
+    local groupCheck = groupAmmoPending and Watch.Context() ~= "pvp"
+    if not ranged or not bagName or not ammo or mismatch or count ~= nil then
+        groupAmmoPending = nil
+    end
     if not ranged or not bagName then
         ammoStatus = nil
     elseif not ammo then
-        warnAmmo("missing:" .. required, nil, "No ammo equipped. Equip " .. required,
-            ("You have no ammunition selected. Equip %s for your weapon."):format(required))
+        warnAmmo("missing:" .. required, nil, "Equip " .. required,
+            ("No ammunition selected.\nEquip %s for your weapon."):format(required), groupCheck)
     elseif mismatch then
-        warnAmmo("mismatch:" .. required, ammo, "Wrong ammo. Equip " .. required,
-            ("Your selected ammunition does not match your weapon. Equip %s."):format(required))
+        warnAmmo("mismatch:" .. required, ammo, "Use " .. required,
+            ("Wrong ammunition.\nEquip %s for your weapon."):format(required), groupCheck)
     elseif count == nil then
         return
     else
         if countedAmmo ~= ammo then
             countedAmmo, lowAmmoWarned, criticalAmmoWarned = ammo, nil, nil
         end
-        local low = count <= db.ammoThreshold
+        local low = count <= effectiveAmmoThreshold(ammo, slots)
         local critical = count <= Watch.criticalAmmoThreshold
         local warnLow = low and not lowAmmoWarned
         local warnCritical = critical and not criticalAmmoWarned
         lowAmmoWarned, criticalAmmoWarned = low, critical
 
         if count == 0 then
-            warnAmmo("empty", ammo, ("No selected ammo in %s"):format(bagName),
-                ("Your %s has none of the ammunition you selected."):format(bagName))
+            warnAmmo("empty", ammo, ("None in %s"):format(bagName),
+                ("Your %s has none of the ammunition you selected."):format(bagName), groupCheck)
             return
         end
         ammoStatus = nil
-        if warnCritical then
-            announce("Ammo Alert", ("Only %d shots in %s"):format(count, bagName),
+        if warnCritical or (groupCheck and critical) then
+            announce("Ammo", ("Only %d shots in %s"):format(count, bagName),
                 ("You have only %d shots left in your %s."):format(count, bagName), db.ammoSound)
-        elseif warnLow then
-            announce("Ammo Alert", ("%d shots in %s"):format(count, bagName),
+        elseif groupCheck and low then
+            announce("Ammo", ("%d shots in %s"):format(count, bagName),
                 ("You have %d shots left in your %s."):format(count, bagName), db.ammoSound)
+        elseif warnLow then
+            chatWarning("Ammo Alert", ("You have %d shots left in your %s."):format(count, bagName))
         end
+    end
+end
+
+local function updateAmmo()
+    updateAmmoAlerts()
+    if not finishRaidCheckAfterAmmo then return end
+    if groupAmmoPending and db.ammoOutOfCombatOnly and InCombatLockdown() then return end
+
+    -- If the retry could not read ammo data, let the raid report run anyhow.
+    -- Later inventory changes still use the normal ammunition alert rules.
+    groupAmmoPending = nil
+    local finish = finishRaidCheckAfterAmmo
+    finishRaidCheckAfterAmmo = nil
+    finish()
+end
+
+local function updateAmmoGroup(initialize)
+    local grouped = safe(IsInGroup, LE_PARTY_CATEGORY_HOME)
+    local raiding = safe(IsInRaid, LE_PARTY_CATEGORY_HOME)
+    if grouped == nil or raiding == nil then return end
+    local group = raiding and "raid" or (grouped and "party" or "solo")
+    if initialize or group ~= homeAmmoGroup then
+        homeAmmoGroup = group
+        groupAmmoPending = not initialize and group ~= "solo" and Watch.Context() ~= "pvp"
+        if groupAmmoPending then
+            updateAmmo()
+            return group
+        end
+    elseif Watch.Context() == "pvp" then
+        groupAmmoPending = nil
     end
 end
 
@@ -901,7 +1265,7 @@ local function scheduleFeignCheck()
             if run ~= feignRun or not feignWarningAllowed() then return end
             for key in pairs(enemiesStillTargeting()) do
                 if first[key] then
-                    announce("Feign Death Alert", feignMessage, feignChat, db.feignSound)
+                    announce("Feign", feignMessage, feignChat, db.feignSound)
                     return
                 end
             end
@@ -910,18 +1274,51 @@ local function scheduleFeignCheck()
 end
 
 local petWarningDetails = {
-    missing = {"Pet missing", "Your pet is not summoned."},
-    dead = {"Pet dead", "Your pet is dead. Use Revive Pet."},
-    happiness = {"Pet below Happy", "Feed your pet to reach Happy (125% damage)."},
+    missing = {"Missing", "Your pet is missing"},
+    dead = {"Dead", "Your pet is dead"},
+    happiness = {"Below Happy", "Feed your pet for 125% damage"},
 }
 local petWarning, petCheckQueued
-local petDismissed, seenPet = false, false
+local petHealthHighlight, petHealthCurve, petHealthCurveThreshold
+local petHappinessClick
+local petDismissed, seenPet, petKnownDead = false, false, false
+local petHappinessCheckAt = 0
+local petHappinessTimer
+local nextPetHappinessWarning = 0
+local petDeathWarnAt
+local petHappinessDelay = 60
+local petDeathWarningDelay = 2
+local revivePetSpells = {[982] = true, [23499] = true}
+
+local function isBeastMasteryBuild()
+    if not C_SpecializationInfo or not C_Traits then return false end
+    local specGroup = safe(C_SpecializationInfo.GetActiveSpecGroup)
+    if not specGroup then return false end
+    local configID = safe(C_SpecializationInfo.GetCombatConfigIDForSpecGroup, specGroup)
+    local config = configID and safe(C_Traits.GetConfigInfo, configID)
+    local treeID = config and config.treeIDs and config.treeIDs[1]
+    local groups = treeID and safe(C_Traits.GetGroupDisplayInfoByTreeID, treeID)
+    if not groups or #groups ~= 3 then return false end
+
+    -- The Forever Hunter talent frame displays Beast Mastery first.
+    local bm, mm, survival = groups[1].groupID, groups[2].groupID, groups[3].groupID
+    local currencies = safe(C_Traits.GetGroupCurrencyInfo, configID, {bm, mm, survival})
+    if not currencies then return false end
+    local points = {}
+    for _, group in ipairs(currencies) do
+        local currency = group.currencyInfos and group.currencyInfos[1]
+        points[group.traitNodeGroupID] = currency and currency.spent or 0
+    end
+    local bmPoints = points[bm] or 0
+    return bmPoints > (points[mm] or 0) and bmPoints > (points[survival] or 0)
+end
 
 local function petStatus()
     local exists = safe(UnitExists, "pet")
     if exists == nil then return "status unavailable" end
     if not exists then
         if petDismissed then return "dismissed" end
+        if petKnownDead then return "dead", "dead" end
         local pets = safe(C_StableInfo and C_StableInfo.GetActivePetList)
         local hasPet = type(pets) == "table" and next(pets) ~= nil
         if hasPet or (type(pets) ~= "table" and seenPet) then return "missing", "missing" end
@@ -930,13 +1327,15 @@ local function petStatus()
 
     seenPet = true
     local dead = safe(UnitIsDeadOrGhost, "pet")
+    if dead ~= nil then petKnownDead = dead end
     if dead == true then return "dead", "dead" end
     if dead == nil then return "status unavailable" end
+    if GetTime() < petHappinessCheckAt then return "waiting to check happiness" end
 
     local mood = safe(C_PetInfo and C_PetInfo.GetPetHappiness) or safe(GetPetHappiness)
-    if mood == 3 then return "Happy (125% damage)" end
-    if mood == 2 then return "Content (100% damage)", "happiness" end
-    if mood == 1 then return "Unhappy (75% damage)", "happiness" end
+    if mood == 3 then return "Happy (125% damage)", nil, true end
+    if mood == 2 then return "Content (100% damage)", "happiness", true end
+    if mood == 1 then return "Unhappy (75% damage)", "happiness", true end
     return "happiness unavailable"
 end
 
@@ -989,11 +1388,129 @@ local function updateGrowl()
         growlWarned = false
     elseif enabled == true and not growlWarned and not InCombatLockdown() then
         growlWarned = true
-        announce("Pet Alert", "Growl autocast is on", "Your group has a tank. Consider turning off Growl autocast.", db.petSound)
+        announce("Pet", "Growl autocast on", "Growl autocast is on.\nYour group has a tank.", db.petSound)
     end
 end
 
-local function updatePet()
+local function stopPetHappinessTimer()
+    if not petHappinessTimer then return end
+    petHappinessTimer:Cancel()
+    petHappinessTimer = nil
+end
+
+local function scheduleFirstPetHappinessCheck()
+    local checkAt = GetTime() + petHappinessDelay
+    petHappinessCheckAt = checkAt
+    local function tryCheck()
+        if petHappinessCheckAt ~= checkAt then return end
+        Watch.UpdatePet()
+        if petHappinessCheckAt == checkAt and GetTime() < checkAt + 8 then
+            C_Timer.After(0.5, tryCheck)
+        end
+    end
+    C_Timer.After(petHappinessDelay, tryCheck)
+end
+
+local function syncPetHappinessClick()
+    if InCombatLockdown() then return end
+    local spell = db.petHealthAlert and Watch.mendPetSpell or nil
+    if not petHappinessClick and spell and PetFrameHappiness then
+        local button = CreateFrame("Button", nil, PetFrameHappiness, "SecureActionButtonTemplate")
+        button:SetAllPoints()
+        button:EnableMouse(true)
+        button:SetMouseMotionEnabled(false)
+        button:SetPassThroughButtons("RightButton", "MiddleButton", "Button4", "Button5")
+        button:RegisterForClicks("LeftButtonDown", "LeftButtonUp")
+        button:SetAttribute("type1", "spell")
+        button:Hide()
+        petHappinessClick = button
+    end
+    if not petHappinessClick or petHappinessClick.mendPetSpell == spell then return end
+
+    petHappinessClick:SetAttribute("spell", spell)
+    petHappinessClick.mendPetSpell = spell
+    if spell then
+        RegisterStateDriver(petHappinessClick, "visibility", "[@player,dead] hide; [@pet,exists,nodead] show; hide")
+    else
+        UnregisterStateDriver(petHappinessClick, "visibility")
+        petHappinessClick:Hide()
+    end
+end
+
+local function readPetHealthFraction()
+    local health = safe(UnitHealth, "pet")
+    local maxHealth = safe(UnitHealthMax, "pet")
+    if health and maxHealth and maxHealth > 0 then return health / maxHealth end
+    local fraction = safe(UnitHealthPercent, "pet", false)
+    if type(fraction) == "number" then return fraction end
+end
+
+local function updatePetHealth()
+    if not db.petHealthAlert or safe(UnitExists, "pet") == false
+        or safe(UnitIsDeadOrGhost, "pet") == true
+        or recoveringFromDeath or safe(UnitIsDeadOrGhost, "player") then
+        if petHealthHighlight then petHealthHighlight:SetAlpha(0) end
+        return
+    end
+
+    if not petHealthHighlight then
+        if not PetFrameHappiness then return end
+        petHealthHighlight = CreateFrame("Frame", nil, PetFrameHappiness)
+        petHealthHighlight:SetAllPoints()
+        petHealthHighlight:SetAlpha(0)
+        local texture = petHealthHighlight:CreateTexture(nil, "ARTWORK")
+        texture:SetAllPoints()
+        texture:SetTexture(safe(C_Spell.GetSpellTexture, 136) or "Interface\\Icons\\Ability_Hunter_MendPet")
+        local glow = createAlertGlow(petHealthHighlight)
+        if glow then
+            glow:ClearAllPoints()
+            glow:SetPoint("TOPLEFT", petHealthHighlight, "TOPLEFT", -5, 5)
+            glow:SetPoint("BOTTOMRIGHT", petHealthHighlight, "BOTTOMRIGHT", 5, -5)
+            petHealthHighlight:HookScript("OnHide", function()
+                glow.ProcStartAnim:Stop()
+                glow.ProcLoop:Stop()
+            end)
+            petHealthHighlight:HookScript("OnShow", function() glow.ProcStartAnim:Play() end)
+            glow:Show()
+            if petHealthHighlight:IsVisible() then glow.ProcStartAnim:Play() end
+        end
+
+    end
+    local threshold = db.petHealthThreshold / 100
+    local fraction = readPetHealthFraction()
+    if fraction then
+        local low = fraction > 0 and fraction < threshold
+        petHealthHighlight:SetAlpha(low and 1 or 0)
+        return
+    end
+
+    if threshold ~= petHealthCurveThreshold and C_CurveUtil and C_CurveUtil.CreateCurve and Enum.LuaCurveType then
+        petHealthCurve = C_CurveUtil.CreateCurve()
+        petHealthCurve:SetType(Enum.LuaCurveType.Step)
+        petHealthCurve:AddPoint(0, 0)
+        petHealthCurve:AddPoint(0.000001, 1)
+        petHealthCurve:AddPoint(threshold, 0)
+        if threshold < 1 then petHealthCurve:AddPoint(1, 0) end
+        petHealthCurveThreshold = threshold
+    end
+    if petHealthCurve then
+        -- WoW drives the icon opacity without exposing restricted pet health.
+        local ok, alpha = pcall(UnitHealthPercent, "pet", false, petHealthCurve)
+        if ok and (secret(alpha) or type(alpha) == "number") then
+            petHealthHighlight:SetAlpha(alpha)
+            return
+        end
+    end
+    petHealthHighlight:SetAlpha(0)
+end
+
+local function updatePet(afterCombat)
+    syncPetHappinessClick()
+    updatePetHealth()
+    if not db.petHappinessAlert then
+        petHappinessCheckAt = 0
+        stopPetHappinessTimer()
+    end
     if recoveringFromDeath or safe(UnitIsDeadOrGhost, "player")
         or IsMounted() or safe(UnitOnTaxi, "player") or safe(UnitInVehicle, "player") then
         return
@@ -1001,20 +1518,48 @@ local function updatePet()
     updateGrowl()
     if not db.petPresenceAlert and not db.petHappinessAlert then
         petWarning = nil
+        petDeathWarnAt = nil
         return
     end
 
-    local status, warning = petStatus()
-    if status == "status unavailable" or status == "happiness unavailable" then return end
+    if db.petHappinessAlert and petHappinessCheckAt == 0 and petKnownDead
+        and safe(UnitExists, "pet") == true and safe(UnitIsDeadOrGhost, "pet") == false then
+        scheduleFirstPetHappinessCheck()
+    end
+    local status, warning, happinessRead = petStatus()
+    if status == "status unavailable" then return end
+    local firstHappinessCheck = happinessRead and petHappinessCheckAt > 0
+    if firstHappinessCheck then petHappinessCheckAt = 0 end
     if warning == "happiness" then
         if not db.petHappinessAlert then warning = nil end
-    elseif not db.petPresenceAlert then
+    elseif not db.petPresenceAlert or (warning == "missing" and not isBeastMasteryBuild()) then
         warning = nil
     end
-    if warning == petWarning then return end
+    if warning ~= "dead" then
+        petDeathWarnAt = nil
+    elseif warning ~= petWarning then
+        if not petDeathWarnAt then
+            local deadline = GetTime() + petDeathWarningDelay
+            petDeathWarnAt = deadline
+            C_Timer.After(petDeathWarningDelay, function()
+                if petDeathWarnAt == deadline then updatePet() end
+            end)
+        end
+        if GetTime() < petDeathWarnAt then return end
+    end
+    local previousWarning = petWarning
     petWarning = warning
     local detail = petWarningDetails[warning]
-    if detail then announce("Pet Alert", detail[1], detail[2], db.petSound) end
+    if warning == "happiness" then
+        local now = GetTime()
+        if firstHappinessCheck or (afterCombat == true and not InCombatLockdown()
+            and now >= nextPetHappinessWarning) then
+            chatWarning("Pet Alert", detail[2])
+            nextPetHappinessWarning = now + 300
+        end
+    elseif detail and warning ~= previousWarning then
+        announce("Pet", detail[1], detail[2], db.petSound)
+    end
 end
 
 local function queuePetCheck()
@@ -1028,12 +1573,16 @@ end
 
 Watch.UpdatePet = updatePet
 
-function Watch.Check()
-    local function report(message)
-        DEFAULT_CHAT_FRAME:AddMessage("HunterWatch — " .. message)
-    end
+local function report(message)
+    DEFAULT_CHAT_FRAME:AddMessage("HW - " .. message, 1, 1, 1)
+end
 
+local function checkAspects()
     local context = Watch.Context()
+    if context == "inn" then
+        report("Aspects: reminder disabled in inns.")
+        return
+    end
     local expected, reason = aspectStatus()
     local choice = aspectLabels[expected] or (expected == "any" and "Any aspect" or "No reminder")
     for _, row in ipairs(Watch.contexts) do
@@ -1043,9 +1592,19 @@ function Watch.Check()
         end
     end
 
-    report("Trueshot Aura: " .. trueshotStatus() .. ".")
-    report("Pet: " .. petStatus() .. ".")
+end
 
+local function checkTrueshot()
+    local status, missing = trueshotStatus()
+    if missing and activeAspect then status = status .. "; aspect warning shown first" end
+    report("Trueshot Aura: " .. status .. ".")
+end
+
+local function checkPet()
+    report("Pet: " .. petStatus() .. ".")
+end
+
+local function checkTracking()
     local wanted, _, detail = wantedTracking()
     if wanted then
         local entry = trackingEntries()[wanted]
@@ -1055,8 +1614,10 @@ function Watch.Check()
     else
         report("Tracking: " .. detail .. ".")
     end
+end
 
-    local ranged, ammo, count, required, mismatch, bagName = ammoSnapshot()
+local function checkAmmo()
+    local ranged, ammo, count, required, mismatch, bagName, slots = ammoSnapshot()
     local ammoDetail = "no compatible ranged weapon detected"
     if ranged then
         if not bagName then
@@ -1070,8 +1631,11 @@ function Watch.Check()
             ammoDetail = "no ammunition selected"
         end
     end
-    report(("Ammunition: %s (threshold %d; warning %s)."):format(
-        ammoDetail, db.ammoThreshold, db.ammoAlert and "on" or "off"))
+    local threshold = effectiveAmmoThreshold(ammo, slots)
+    local thresholdText = threshold and tostring(threshold) or "auto"
+    if threshold and db.ammoThreshold == 0 then thresholdText = thresholdText .. " (auto)" end
+    report(("Ammunition: %s (threshold %s; warning %s)."):format(
+        ammoDetail, thresholdText, db.ammoAlert and "on" or "off"))
 end
 
 function Watch.Apply()
@@ -1089,18 +1653,306 @@ function Watch.RestoreOptions(keys)
     for _, key in ipairs(keys) do db[key] = Watch.DefaultValue(key) end
 end
 
+local raidAmmoBySubclass = {
+    [2] = {
+        [18042] = true, -- Thorium Headed Arrow
+        [12654] = true, -- Doomshot
+        [274387] = true, -- Swiftfeather Arrow
+    },
+    [3] = {
+        [15997] = true, -- Thorium Shells
+        [13377] = true, -- Miniature Cannon Balls
+        [274388] = true, -- Swiftstrike Shot
+    },
+}
+
+local function raidItemCounts(id)
+    local carried = safe(C_Item.GetItemCount, id, false)
+    local withBank = safe(C_Item.GetItemCount, id, true, false, false, false)
+    local bank = carried and withBank and math.max(0, withBank - carried)
+    return carried, bank
+end
+
+local raidWaterIDs = {
+    8766, 287964, -- Morning Glory Dew
+    8078, 8079, -- Conjured Sparkling Water, Conjured Crystal Water
+    13724, 19301, 19318, -- Enriched Manna Biscuit, Alterac Manna Biscuit, Bottled Alterac Spring Water
+}
+
+local function raidSupplyCounts(ids, extraID)
+    local total, bankTotal = 0, 0
+    for _, id in ipairs(ids) do
+        local count, bank = raidItemCounts(id)
+        if count == nil then return end
+        total, bankTotal = total + count, bankTotal + (bank or 0)
+    end
+    if extraID and extraID > 0 then
+        local count, bank = raidItemCounts(extraID)
+        if count == nil then return end
+        total, bankTotal = total + count, bankTotal + (bank or 0)
+    end
+    return total, bankTotal
+end
+
+local function warnPartyWater()
+    if not db.raidCheck or db.raidWaterMinimum <= 0 then return end
+    local count = raidSupplyCounts(raidWaterIDs)
+    if count and count < db.raidWaterMinimum then
+        chatWarning("Water Alert", ("Water %d/%d."):format(count, db.raidWaterMinimum))
+    end
+end
+
+local function raidAmmoCount(projectileSubclass)
+    local accepted = raidAmmoBySubclass[projectileSubclass]
+    local total = 0
+    for bag = Enum.BagIndex.Backpack, Enum.BagIndex.Bag_4 do
+        local slots = safe(C_Container.GetContainerNumSlots, bag)
+        if slots == nil then return end
+        for slot = 1, slots do
+            local ok, item = pcall(C_Container.GetContainerItemInfo, bag, slot)
+            if not ok or secret(item) then return end
+            if item then
+                local id = plain(item.itemID)
+                if not id then return end
+                if accepted[id] then
+                    local count = plain(item.stackCount)
+                    if not count then return end
+                    total = total + count
+                end
+            end
+        end
+    end
+    local bankTotal = 0
+    for id in pairs(accepted) do
+        local _, bank = raidItemCounts(id)
+        bankTotal = bankTotal + (bank or 0)
+    end
+    return total, bankTotal
+end
+
+function Watch.RaidEquipmentSetChoices()
+    local choices = {{-1, "No set check"}}
+    local ids = safe(C_EquipmentSet and C_EquipmentSet.GetEquipmentSetIDs)
+    local selected = db.raidEquipmentSet
+    local found = false
+    for _, value in ipairs(ids or {}) do
+        local id = plain(value)
+        local label = id and safe(C_EquipmentSet.GetEquipmentSetInfo, id)
+        if label then
+            choices[#choices + 1] = {id, label}
+            if id == selected then found = true end
+        end
+    end
+    if selected >= 0 and not found then choices[#choices + 1] = {selected, "Set unavailable"} end
+    return choices
+end
+
+local function reportRaidCheck(manual, test)
+    local results = {}
+    local allMet = true
+    local readyGreen = "|cff40ff40"
+    local function addResult(message, met, row)
+        allMet = allMet and met
+        row = row or results
+        row[#row + 1] = (met and readyGreen or warningYellow) .. message .. "|r"
+    end
+    local function checkCount(label, count, minimum, bank, row)
+        if count == nil then
+            addResult(label .. " unavailable", false, row)
+            return
+        end
+        local message = ("%s %d/%d"):format(label, count, minimum)
+        if bank and bank > 0 then message = message .. (" (bank: %d)"):format(bank) end
+        addResult(message, count >= minimum, row)
+    end
+    local foodAndWater = {}
+    if db.raidFoodID > 0 and db.raidFoodMinimum > 0 then
+        local count, bank = raidItemCounts(db.raidFoodID)
+        checkCount("Buff food", count, db.raidFoodMinimum, bank, foodAndWater)
+    end
+    if db.raidWaterMinimum > 0 then
+        local count, bank = raidSupplyCounts(raidWaterIDs)
+        checkCount("Water", count, db.raidWaterMinimum, bank, foodAndWater)
+    end
+    if #foodAndWater > 0 then results[#results + 1] = table.concat(foodAndWater, " · ") end
+
+    local flasksAndElixirs = {}
+    if db.raidFlaskID > 0 and db.raidFlaskMinimum > 0 then
+        local count, bank = raidItemCounts(db.raidFlaskID)
+        checkCount("Flasks", count, db.raidFlaskMinimum, bank, flasksAndElixirs)
+    end
+    if db.raidElixirID > 0 and db.raidElixirMinimum > 0 then
+        local count, bank = raidItemCounts(db.raidElixirID)
+        checkCount("Elixirs", count, db.raidElixirMinimum, bank, flasksAndElixirs)
+    end
+    if #flasksAndElixirs > 0 then results[#results + 1] = table.concat(flasksAndElixirs, " · ") end
+
+    local potions = {}
+    if db.raidHealingPotionMinimum > 0 then
+        local maxHealth = safe(UnitHealthMax, "player")
+        -- Compare the Restored potion's 30% heal to the minimum Major roll.
+        local restoredID = maxHealth and maxHealth * 0.30 >= 1312 and 282011
+        local count, bank = raidSupplyCounts({13446}, restoredID)
+        checkCount("Heal", count, db.raidHealingPotionMinimum, bank, potions)
+    end
+    if db.raidManaPotionMinimum > 0 then
+        local maxMana = safe(UnitPowerMax, "player", 0)
+        -- Compare the Restored potion's 20% mana to the minimum Major roll.
+        local restoredID = maxMana and maxMana * 0.20 >= 1350 and 282013
+        local count, bank = raidSupplyCounts({13444}, restoredID)
+        checkCount("Mana", count, db.raidManaPotionMinimum, bank, potions)
+    end
+    if #potions > 0 then results[#results + 1] = table.concat(potions, " · ") end
+    if db.raidAmmoMinimum > 0 then
+        local subclass = rangedWeaponSubclass()
+        if subclass then
+            local gun = subclass == 3
+            local count, bank = raidAmmoCount(gun and 3 or 2)
+            checkCount(gun and "Bullets (Thorium+)" or "Arrows (Thorium+)", count, db.raidAmmoMinimum, bank)
+        else
+            addResult("No compatible ranged weapon", false)
+        end
+    end
+    if db.raidDurabilityMinimum > 0 then
+        local lowest
+        for slot = 1, 19 do
+            local current, maximum = safe(GetInventoryItemDurability, slot)
+            if current and maximum and maximum > 0 then
+                local durability = current / maximum * 100
+                if not lowest or durability < lowest then lowest = durability end
+            end
+        end
+        if lowest then
+            local minimum = db.raidDurabilityMinimum
+            local displayed = math.floor(lowest * 10) / 10
+            local message = ("Durability %g%%"):format(displayed)
+            if lowest <= minimum then message = message .. (" (minimum %d%%)"):format(minimum) end
+            addResult(message, lowest >= minimum)
+        else
+            addResult("Durability unavailable", false)
+        end
+    end
+    if db.raidEquipmentSet >= 0 then
+        local name, _, _, equipped = safe(C_EquipmentSet and C_EquipmentSet.GetEquipmentSetInfo, db.raidEquipmentSet)
+        if name and equipped ~= nil then
+            local message = "Equipment set: " .. name
+            if not equipped then message = message .. " (not equipped)" end
+            addResult(message, equipped)
+        else
+            addResult("Equipment set unavailable", false)
+        end
+    end
+    if #results == 0 then
+        if manual then chatWarning("Raid check", "No configured checks apply.", warningYellow, test) end
+        return
+    end
+    local status = allMet and "Ready." or "Needs attention."
+    local color = allMet and readyGreen or warningYellow
+    chatWarning("Raid check", status .. "\n" .. table.concat(results, "\n"), color, test)
+end
+
+function Watch.TestRaidCheck()
+    reportRaidCheck(true, true)
+end
+
+local function checkFeign()
+    if not feignWarningAllowed() then
+        report("Feign Death: PvE check unavailable or disabled.")
+    elseif next(enemiesStillTargeting()) then
+        report("Feign Death: A hostile creature is currently targeting you.")
+    else
+        report("Feign Death: No detectable hostile creature is targeting you.")
+    end
+end
+
+local manualChecks = {
+    aspects = checkAspects, trueshot = checkTrueshot, tracking = checkTracking,
+    pet = checkPet, feign = checkFeign, ammo = checkAmmo,
+    raid = function() reportRaidCheck(true, false) end,
+}
+
+function Watch.Check(kind)
+    if kind and kind ~= "" then
+        local check = manualChecks[kind]
+        if not check then return false end
+        check()
+    else
+        checkAspects()
+        checkTrueshot()
+        checkPet()
+        checkTracking()
+        checkAmmo()
+    end
+    return true
+end
+
+local inHomeRaid, raidCheckTimer, raidCheckReady
+local function updateRaidCheck()
+    if not raidCheckReady then return end
+    local joined = safe(IsInRaid, LE_PARTY_CATEGORY_HOME)
+    if joined == nil or joined == inHomeRaid then return end
+    inHomeRaid = joined
+    finishRaidCheckAfterAmmo = nil
+    if raidCheckTimer then
+        raidCheckTimer:Cancel()
+        raidCheckTimer = nil
+    end
+    if not joined or not db.raidCheck or Watch.Context() == "pvp" then return end
+    raidCheckTimer = C_Timer.NewTimer(0.7, function()
+        raidCheckTimer = nil
+        local function finish()
+            if db.raidCheck and safe(IsInRaid, LE_PARTY_CATEGORY_HOME) == true and Watch.Context() ~= "pvp" then
+                reportRaidCheck(false, false)
+            end
+        end
+        if groupAmmoPending then
+            finishRaidCheckAfterAmmo = finish
+            updateAmmo()
+        else
+            finish()
+        end
+    end)
+end
+
+local function delayAspectAfterZoneChange(delay)
+    delay = delay or 2
+    local deadline = GetTime() + delay
+    if deadline <= aspectAfterZoneUntil then return end
+    aspectAfterZoneUntil = deadline
+    C_Timer.After(delay, function()
+        if aspectAfterZoneUntil == deadline then updateAspect() end
+    end)
+end
+
 local handlers = {
-    PLAYER_ENTERING_WORLD = function()
+    PLAYER_ENTERING_WORLD = function(isInitialLogin, isReloadingUI)
+        stopPetHappinessTimer()
+        wipe(openCheetahInteractions)
+        cheetahAfterInteractionUntil = 0
+        trueshotWasMissing = false
+        trueshotInstance = nil
+        if isInitialLogin or isReloadingUI then inHomeRaid = safe(IsInRaid, LE_PARTY_CATEGORY_HOME) end
+        raidCheckReady = true
+        updateRaidCheck()
+        if updateAmmoGroup(isInitialLogin or isReloadingUI or homeAmmoGroup == nil) == "party" then
+            warnPartyWater()
+        end
+        delayAspectAfterZoneChange(isInitialLogin and 4 or 2)
         wasMounted = IsMounted()
+        wasIndoorsInCapital = false
+        cityCheetahGraceUntil = 0
         dismountUntil = 0
         aspectSettlingUntil = 0
+        cheetahAfterCombatUntil = 0
         bgCheetahHint = false
+        combatAspectReading = nil
         lastAspect, lastAspectAt, lastAspectSource = nil, nil, nil
         lastAspectInstance, removedAspectInstance = nil, nil
         targetChangedAt = nil
         duelActive = false
         feignRun = feignRun + 1
         refreshSpells()
+        syncPetHappinessClick()
         if safe(UnitIsDeadOrGhost, "player") then beginAspectRecovery() else checkAfterRevive() end
         updateAspect()
         updateAmmo()
@@ -1113,16 +1965,41 @@ local handlers = {
             end)
         end
     end,
-    SPELLS_CHANGED = function() refreshSpells(); updateAspect(); updateTracking() end,
+    SPELLS_CHANGED = function()
+        refreshSpells()
+        syncPetHappinessClick()
+        updateAspect()
+        updateTracking()
+    end,
+    TRAIT_CONFIG_UPDATED = function()
+        refreshSpells()
+        updateAspect()
+        queuePetCheck()
+    end,
+    ACTIVE_TALENT_GROUP_CHANGED = queuePetCheck,
     UNIT_AURA = function(unit, updateInfo)
         if unit == "player" then updatePlayerAuras(updateInfo) end
     end,
     PLAYER_REGEN_DISABLED = function()
+        stopPetHappinessTimer()
         dismissedAspect, dismissedContext = nil, nil
         updateAspect()
         updateTracking()
+        queuePetCheck()
     end,
     PLAYER_REGEN_ENABLED = function()
+        syncPetHappinessClick()
+        stopPetHappinessTimer()
+        if db.petHappinessAlert then
+            petHappinessTimer = C_Timer.NewTimer(4, function()
+                petHappinessTimer = nil
+                updatePet(true)
+            end)
+        end
+        cheetahAfterCombatUntil = GetTime() + 2
+        C_Timer.After(2, function()
+            if expectedAspect() == 5118 then updateAspect() end
+        end)
         updateAspect()
         updateTracking()
         if db.ammoOutOfCombatOnly then updateAmmo() end
@@ -1134,7 +2011,9 @@ local handlers = {
     end,
     PLAYER_DEAD = function()
         beginAspectRecovery()
+        updatePetHealth()
         petWarning = nil
+        stopPetHappinessTimer()
     end,
     PLAYER_ALIVE = function()
         checkAfterRevive()
@@ -1147,10 +2026,17 @@ local handlers = {
     UNIT_PET = function(unit) if unit == "player" then queuePetCheck() end end,
     UNIT_HAPPINESS = function(unit) if unit == "pet" or unit == nil then queuePetCheck() end end,
     UNIT_FLAGS = function(unit) if unit == "pet" then queuePetCheck() end end,
+    UNIT_MAXHEALTH = function(unit) if unit == "pet" then updatePetHealth() end end,
     UNIT_HEALTH = function(unit)
-        if unit == "pet" and db.petPresenceAlert then
+        if unit == "pet" then updatePetHealth() end
+        if unit == "pet" and (db.petPresenceAlert or db.petHappinessAlert) then
             local dead = safe(UnitIsDeadOrGhost, "pet")
-            if dead ~= nil and dead ~= (petWarning == "dead") then queuePetCheck() end
+            if dead == true then petKnownDead = true end
+            if dead == true and db.petPresenceAlert and petWarning ~= "dead" then
+                updatePet()
+            elseif dead == false and (petKnownDead or petWarning == "dead") then
+                queuePetCheck()
+            end
         end
     end,
     PLAYER_TARGET_CHANGED = trackingTargetChanged,
@@ -1163,6 +2049,10 @@ local handlers = {
     UNIT_FACTION = function(unit) if unit == "target" or unit == "player" then updateTracking() end end,
     UNIT_FORM_CHANGED = function(unit) if unit == "target" then updateTracking() end end,
     GROUP_ROSTER_UPDATE = function()
+        updateRaidCheck()
+        if raidCheckReady and updateAmmoGroup(false) == "party" then
+            warnPartyWater()
+        end
         updateAspect()
         queuePetCheck()
     end,
@@ -1173,24 +2063,72 @@ local handlers = {
         queuePetCheck()
     end,
     ZONE_CHANGED = updateAspect,
-    ZONE_CHANGED_NEW_AREA = function() updateAspect(); updateTracking() end,
+    ZONE_CHANGED_INDOORS = updateAspect,
+    PLAYER_INTERACTION_MANAGER_FRAME_SHOW = function(interactionType)
+        interactionType = plain(interactionType)
+        if not cheetahInteractionTypes[interactionType] then return end
+        openCheetahInteractions[interactionType] = true
+        if expectedAspect() == 5118 then updateAspect() end
+    end,
+    PLAYER_INTERACTION_MANAGER_FRAME_HIDE = function(interactionType)
+        interactionType = plain(interactionType)
+        if not openCheetahInteractions[interactionType] then return end
+        openCheetahInteractions[interactionType] = nil
+        if not next(openCheetahInteractions) then
+            local delay = 4
+            local deadline = GetTime() + delay
+            cheetahAfterInteractionUntil = deadline
+            C_Timer.After(delay, function()
+                if cheetahAfterInteractionUntil == deadline then updateAspect() end
+            end)
+        end
+    end,
+    ZONE_CHANGED_NEW_AREA = function()
+        combatAspectReading = nil
+        trueshotWasMissing = false
+        trueshotInstance = nil
+        delayAspectAfterZoneChange()
+        updateAspect()
+        updateTracking()
+    end,
     PLAYER_EQUIPMENT_CHANGED = updateAmmo,
     UNIT_INVENTORY_CHANGED = function(unit) if unit == "player" then updateAmmo() end end,
     BAG_UPDATE_DELAYED = updateAmmo,
     BAG_CONTAINER_UPDATE = updateAmmo,
     NAME_PLATE_UNIT_ADDED = function(unit) plates[unit] = {} end,
     NAME_PLATE_UNIT_REMOVED = function(unit) plates[unit] = nil end,
+    UNIT_SPELLCAST_START = function(unit, _, spellID)
+        if unit == "player" and Watch.Context() == "capital" and isMountSpell(plain(spellID)) then
+            C_Timer.After(0, updateAspect)
+        end
+    end,
+    UNIT_SPELLCAST_STOP = function(unit, _, spellID)
+        if unit == "player" and Watch.Context() == "capital" and isMountSpell(plain(spellID)) then
+            cityCheetahGraceUntil = math.max(cityCheetahGraceUntil, GetTime() + 0.25)
+            C_Timer.After(0.25, updateAspect)
+        end
+    end,
     UNIT_SPELLCAST_SUCCEEDED = function(unit, _, spellID)
         if unit ~= "player" then return end
         spellID = plain(spellID)
         if not spellID then return end
         local aspect = aspectID(spellID)
         if aspect then checkAspectAfterCast(aspect) end
+        if trueshotRanks[spellID] then
+            trueshotWasMissing = false
+            C_Timer.After(0, updateAspect)
+        end
         if spellID == 2641 then
             petDismissed = true
+            petKnownDead = false
+            petHappinessCheckAt = 0
             queuePetCheck()
-        elseif spellID == 883 or spellID == 982 or spellID == 1515 or spellID == 6991 then
+        elseif spellID == 883 or revivePetSpells[spellID] or spellID == 1515 or spellID == 6991 then
             if spellID ~= 6991 then petDismissed = false end
+            if spellID == 883 or spellID == 1515 then petKnownDead = false end
+            if db.petHappinessAlert and (spellID == 883 or revivePetSpells[spellID]) then
+                scheduleFirstPetHappinessCheck()
+            end
             queuePetCheck()
         end
         if spellID == 5384 and feignWarningAllowed() then
@@ -1198,7 +2136,10 @@ local handlers = {
         end
     end,
 }
-handlers.PLAYER_UPDATE_RESTING = updateAspect
+handlers.PLAYER_UPDATE_RESTING = function()
+    delayAspectAfterZoneChange()
+    updateAspect()
+end
 handlers.UPDATE_SHAPESHIFT_FORM = updateAspect
 
 events:RegisterEvent("ADDON_LOADED")
@@ -1207,6 +2148,38 @@ events:SetScript("OnEvent", function(self, event, ...)
         if ... ~= name then return end
         HunterWatchDB = type(HunterWatchDB) == "table" and HunterWatchDB or {}
         db = HunterWatchDB
+        if not db.raidDefaultsUpdated and db.raidCheck == false
+            and db.raidFoodID == 0 and db.raidFlaskID == 0
+            and db.raidFoodMinimum == 5 and db.raidFlaskMinimum == 1
+            and db.raidAmmoMinimum == 1000 and db.raidDurabilityMinimum == 20 then
+            db.raidCheck, db.raidFoodID, db.raidFlaskID = nil, nil, nil
+            db.raidFoodMinimum, db.raidAmmoMinimum, db.raidDurabilityMinimum = nil, nil, nil
+        end
+        db.raidDefaultsUpdated = true
+        if not db.raidSupplyDefaultsUpdated then
+            if db.raidFoodID == defaults.raidFoodID and db.raidFoodMinimum == 10 then
+                db.raidFoodMinimum = defaults.raidFoodMinimum
+            end
+    if db.raidFlaskID == defaults.raidFlaskID and db.raidFlaskMinimum == 1 then
+                db.raidFlaskMinimum = defaults.raidFlaskMinimum
+            end
+            db.raidSupplyDefaultsUpdated = true
+        end
+        if not db.raidFlaskMinimumUpdated then
+            if db.raidFlaskID == defaults.raidFlaskID and db.raidFlaskMinimum == 5 then
+                db.raidFlaskMinimum = defaults.raidFlaskMinimum
+            end
+            db.raidFlaskMinimumUpdated = true
+        end
+        if not db.raidAmmoMinimumUpdated then
+            if db.raidAmmoMinimum == 1500 then db.raidAmmoMinimum = defaults.raidAmmoMinimum end
+            db.raidAmmoMinimumUpdated = true
+        end
+        if not db.raidDurabilityMinimumUpdated then
+            if db.raidDurabilityMinimum == 50 then db.raidDurabilityMinimum = defaults.raidDurabilityMinimum end
+            db.raidDurabilityMinimumUpdated = true
+        end
+        if db.trackNonAttackable == nil then db.trackNonAttackable = db.trackNPCs end
         if db.pvpTracking == nil and db.pvpTrack == false then db.pvpTracking = "off" end
         if db.pvpTracking ~= "off" and not pvpTrackingIDs[db.pvpTracking] then
             db.pvpTracking = defaults.pvpTracking
@@ -1214,6 +2187,7 @@ events:SetScript("OnEvent", function(self, event, ...)
         for key, value in pairs(defaults) do
             if type(db[key]) ~= type(value) then db[key] = value end
         end
+        if db.capital == nil then db.capital = db.resting end
         for key, value in pairs(aspectDefaults) do
             local saved = db[key]
             if saved ~= "any" and saved ~= "off" and not aspectLabels[saved] then db[key] = value end
@@ -1221,6 +2195,10 @@ events:SetScript("OnEvent", function(self, event, ...)
         if not db.ammoDefaultUpdated then
             if db.ammoThreshold == 200 then db.ammoThreshold = defaults.ammoThreshold end
             db.ammoDefaultUpdated = true
+        end
+        if not db.ammoAutomaticThresholdUpdated then
+            if db.ammoThreshold == 1000 then db.ammoThreshold = defaults.ammoThreshold end
+            db.ammoAutomaticThresholdUpdated = true
         end
         for key in pairs(Watch.numericRanges) do
             db[key] = Watch.ClampNumber(key, db[key])

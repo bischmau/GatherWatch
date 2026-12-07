@@ -1,8 +1,10 @@
 # HunterWatch
 
-**Hunter Reminders for World of Warcraft: Forever**
+<img src="hunterwatch-logo.png" alt="HunterWatch logo with a bow and arrow on a green shield" width="96">
 
-Keep up the right aspects, track creatures you are fighting, keep your pet happy, and get a warning before your ammunition runs out. HunterWatch is a standalone add-on for hunters with English options and notifications.
+**Hunter Alerts & Tracking**
+
+Keep the right aspect up, track your target, and check your pet, ammunition, and raid supplies. HunterWatch is a standalone add-on for World of Warcraft: Forever with English settings and notifications.
 
 ## Installation
 
@@ -12,14 +14,14 @@ Keep up the right aspects, track creatures you are fighting, keep your pet happy
 
 ## Features
 
-- **Aspects** shows the selected aspect's icon when the buff is missing. Choose reminders by content type. Battlegrounds have a separate Hawk option that can remind you after you cast Cheetah.
-- **Trueshot Aura** warns when the learned buff is missing in a battleground, dungeon, or during combat outside arenas, when WoW makes the buff data available.
-- **Auto Tracking** matches supported creature types to your target, with an option to include friendly NPCs. Pick **Track Humanoids**, **Track Hidden**, or **Disabled** for battlegrounds and attackable player targets in the open world.
-- **Pet** warns when your pet falls below **Happy (125% damage)**. You can also enable missing or dead pet warnings. The **Growl** warning checks autocast outside combat in dungeons and raids when another player is assigned as tank.
-- **Feign Death** warns if the same hostile PvE creature is still targeting you after the cast.
-- **Ammunition** counts the selected ammo in your quiver or ammo pouch. The default low warning is at 1,000 shots, with a second warning at 400. By default, warnings are deferred until combat ends.
+- **Aspects & Trueshot Aura** show a glowing icon when a required buff is missing. Set aspects by area or combat state, with separate battleground reminders where WoW makes detection possible.
+- **Auto Tracking** matches readable creature types to your target and sets an initial tracking type in supported dungeons and raids. Choose **Track Humanoids**, **Track Hidden**, or **Disabled** for battlegrounds and hostile players in the open world.
+- **Pet** shows feeding reminders and can warn about a missing or dead pet or Growl autocast. Enable the low-health icon to highlight the happiness indicator. Left-click that indicator to cast Mend Pet once learned.
+- **Feign Death** warns if the same hostile PvE creature still targets you after you feign.
+- **Ammunition** counts the selected ammo in your quiver or ammo pouch. The standard low-ammo threshold adapts to capacity, with a critical warning at 400 shots. Joining a party or raid can show a separate ammo warning.
+- **Raid Check** reports food, water, flasks, elixirs, healing and mana potions, ammunition, durability, and an optional equipment set in chat when you join a raid or your party converts to a raid. Joining a party can also show a chat warning when water is below your minimum.
 
-Type `/hw check` to see the current aspect, pet, tracking, and ammo status. See the [add-on guide](HunterWatch/README.txt) for more details.
+Type `/hw check` for current status. Use **Search** in the HunterWatch settings to find and edit options. See the [add-on guide](HunterWatch/README.txt) for defaults and commands.
 
 ## Screenshots
 

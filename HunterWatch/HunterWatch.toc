@@ -1,10 +1,10 @@
 ## Interface: 16001
 ## Title: HunterWatch
-## Notes: Aspect, tracking, pet, Feign Death and ammunition alerts.
+## Notes: Hunter alerts, target tracking, and raid readiness for World of Warcraft: Forever.
 ## Category: Hunter
 ## Category-enUS: Hunter
 ## IconTexture: Interface\Icons\INV_Weapon_Bow_07
-## Version: 1.4.73
+## Version: 1.4.193
 ## SavedVariablesPerCharacter: HunterWatchDB
 
 HunterWatch.lua
