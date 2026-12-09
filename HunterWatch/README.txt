@@ -1,4 +1,4 @@
-HunterWatch 1.4.193
+HunterWatch 1.4.221
 World of Warcraft: Forever 1.60.1
 
 INSTALLATION
@@ -7,12 +7,15 @@ Restart WoW for a new installation. Use /reload for an existing installation.
 
 OPTIONS
 Esc > Options > AddOns > HunterWatch
-On the HunterWatch overview, set the raid warning duration from 4 to 15 seconds (default: 6).
+Set separate raid warning durations under Ammunition, Feign Death, and Pet.
+Each accepts 4 to 15 seconds (default: 6).
 Use Search to find and edit settings by name, category, or dropdown value.
-/hw opens the options.
-Instance entry tracking is enabled by default and selects a tracking type once
-when you enter a supported dungeon or raid.
-/hw check shows your aspect, Trueshot Aura, pet, tracking, and ammo status.
+/hw opens the options. Set Main spec under Raid Check for a one-time chat warning
+when entering a dungeon, battleground, or raid on a different spec.
+Automatic PvE tracking is limited to Marksmanship by default. When enabled for
+your build, instance entry tracking selects a type once in supported dungeons
+and raids. Inside, tracking can be changed manually.
+/hw status shows your aspect, Trueshot Aura, pet, tracking, and ammo status.
 Use /hw aspects, /hw trueshot, /hw tracking, /hw pet, /hw feign, /hw ammo,
 or /hw raid to run one check. The feign check reports whether a hostile creature targets you
 right now. The raid check can be run outside a raid.
@@ -36,7 +39,7 @@ Combat aspect can override the area reminder during combat outside battlegrounds
 and arenas. It uses the area setting by default. After revival, the reminder
 checks again with your current combat and mount settings.
 If WoW hides aura data during combat outside PvP instances, aspect reminders
-can use the last readable status, including a confirmed absence. /hw check
+can use the last readable status, including a confirmed absence. /hw status
 reports when the data is unavailable. Checks run on game events, with a short
 indoor-state poll for Cheetah in capital cities. Aspect reminders
 wait four seconds after login and two seconds after changing zones. Cheetah also
@@ -60,20 +63,22 @@ The battleground reminder is enabled by default and can also warn out of combat.
 It requires the main Trueshot Aura reminder and a confirmed absence or removal.
 
 AUTO TRACKING
-Target matching can switch tracking for attackable creatures, including neutral
-ones after a configurable target switch delay (default: 1 second). Enable
+Outside dungeons and raids, target matching can switch tracking for attackable
+creatures, including neutral ones after a configurable target switch delay (default: 1 second). Enable
 Include non-attackable targets to match friendly players, NPCs, and other
 units when WoW provides a supported tracking type.
 Choose Track Humanoids (default), Track Hidden, or Disabled under PvP tracking.
-Track Hidden improves stealth detection. When leaving a battleground, HunterWatch
-clears the tracking it managed there after the zone loads, then waits for a new
-eligible target. Automatic tracking is disabled in arenas.
+Track Hidden improves stealth detection. HunterWatch clears creature tracking
+after you leave a dungeon, raid, or battleground and waits for a new eligible
+target in the open world. Marksmanship warns during combat if no tracking is
+active. Automatic tracking is disabled in arenas.
 
 PET
 With Show low pet health icon enabled, left-click the default pet frame's
 happiness indicator to cast Mend Pet once the spell is learned. Changes to
 the click action take effect outside combat.
-The Pet page can warn two seconds after your pet dies, including during combat.
+The Pet page can warn if your pet is still dead four seconds after combat ends.
+Deaths detected outside combat normally warn after four seconds.
 The warning only appears if the pet is still dead.
 The optional low-health reminder overlays the default pet frame's happiness
 indicator with a glowing Mend Pet icon below 25% health by default. It is off
@@ -86,15 +91,15 @@ Content or Unhappy. Further warnings appear four seconds after combat ends,
 at most once every five minutes.
 In dungeons and raids, the Growl warning checks the active
 pet's autocast outside combat if another
-group member is assigned as tank. /hw check shows the current pet status.
+group member is assigned as tank. /hw status shows the current pet status.
 
 RAID CHECK
-Raid Check is enabled by default and reports readiness once when joining a raid
-or when a party converts to a raid. Results are green when met and yellow when
-below the minimum or unavailable. The chat prefix reflects overall readiness.
+Raid Check is enabled by default and reports shortages and unavailable checks
+when joining a raid or when a party converts to a raid. If all checks pass,
+it stays silent.
 The join report follows the ammunition alert check, including when that check
 waits for combat to end.
-The durability minimum is shown only when the lowest item is at or below it.
+Durability is shown when the lowest item is below the minimum.
 Available personal bank stock is shown separately for supplies. Only carried
 items count toward the minimums.
 Battleground and arena groups are excluded.
@@ -103,8 +108,7 @@ better, 2 Flasks of Distilled Wisdom, 5 Elixirs of the Mongoose, 5 Major
 Healing Potions, 5 Major Mana Potions, 1,600 compatible
 shots of Thorium ammo or better in carried bags, and at least 75% durability on each equipped item with
 durability. Set a threshold to zero to skip it. Optionally select a saved
-equipment set to check whether it is fully equipped. Test check reports current
-values in chat.
+equipment set to check whether it is fully equipped. Test check reports shortages and unavailable checks in chat.
 If the raid check is enabled, joining a party also prints a chat warning when
 your carried water is below the water minimum.
 
@@ -114,12 +118,10 @@ restore amount of the matching Major potion.
 FEIGN DEATH AND AMMUNITION
 Feign Death checks whether the same hostile PvE creature still targets you.
 Ammo warnings cover missing, incompatible and low ammunition. The default
-threshold is automatic (0 in settings). It warns at half the capacity of the matching
-quiver or ammo pouch, up to 1,000 shots. Enter 401 or more to use a fixed
-threshold. A second warning triggers at 400 shots. Each warning can repeat after you refill above its
-threshold. The first low-ammo warning appears in chat. Critical, empty, missing
-or incompatible ammo also uses the local raid warning display. Joining a party
-or raid outside battlegrounds and arenas rechecks ammo and uses the raid warning
-display if ammo is low or needs attention. By default, ammo warnings wait until
+threshold is automatic (0 in settings). Chat warns at 50% of quiver or ammo
+pouch capacity and the raid warning always appears at 25%. A fixed threshold
+changes only when chat warns. Empty, missing and incompatible ammunition also
+use the local raid warning display. Joining a party or raid outside PvP rechecks
+ammo. By default, ammo warnings wait until
 combat ends and use the current ammunition state. Feign Death warnings use both
 the local raid warning display and chat.

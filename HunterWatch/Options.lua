@@ -175,7 +175,7 @@ local function createSettingsPage(definition)
         elseif row.actions then
             y = y - 12
             local gap = 8
-            local width = 86
+            local width = 102
             local startX = 464 - #row.actions * width - (#row.actions - 1) * gap
             for column, action in ipairs(row.actions) do
                 local control = button(page, action.label, width, startX + (column - 1) * (width + gap), y, action.action)
@@ -183,7 +183,8 @@ local function createSettingsPage(definition)
             end
             y = y - 32
         elseif row.action then
-            button(page, row.label, 144, controlX, y, row.action)
+            local width = row.width or 144
+            button(page, row.label, width, row.width and 464 - width or controlX, y, row.action)
             y = y - 32
         else
             local sync, caption = createSettingRow(page, row, y)
@@ -210,22 +211,23 @@ local function createSettingsPage(definition)
     return canvas
 end
 
-local function createSearchPage(pages)
-    local canvas = CreateFrame("Frame")
-    label(canvas, "Search", "GameFontNormalLarge", 19, -20, 420)
-    local note = label(canvas, "Enter a setting or category.", "GameFontHighlightSmall", 19, -58, 420)
-    local dividerY = -58 - note:GetStringHeight() - 13
-    divider(canvas, dividerY)
-    local searchY = dividerY - 16
+local function warningDuration(key)
+    local range = Watch.numericRanges[key]
+    return {key = key, label = "Raid warning duration (s)", numeric = true,
+        hint = ("Sets how long these raid warnings stay on screen. Enter %d to %d seconds. Default: %d seconds.")
+            :format(range[1], range[2], Watch.DefaultValue(key))}
+end
+
+local function attachSettingsSearch(canvas, helpScroll, footer, pages)
     local search = CreateFrame("EditBox", nil, canvas, "SearchBoxTemplate")
-    search:SetPoint("TOPLEFT", 19, searchY)
-    search:SetSize(275, 24)
+    search:SetPoint("TOPLEFT", 225, -16)
+    search:SetSize(214, 24)
     search:SetAutoFocus(false)
     search:SetMaxLetters(80)
 
     local scroll = CreateFrame("ScrollFrame", nil, canvas, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", 0, searchY - 35)
-    scroll:SetPoint("BOTTOMRIGHT", -26, 0)
+    scroll:SetPoint("TOPLEFT", 0, -49)
+    scroll:SetPoint("BOTTOMRIGHT", footer, "TOPRIGHT", -26, 8)
     local panel = CreateFrame("Frame", nil, scroll)
     panel:SetWidth(465)
     scroll:SetScrollChild(panel)
@@ -276,6 +278,8 @@ local function createSearchPage(pages)
             end
             result.row:SetShown(matches)
         end
+        helpScroll:SetShown(query == "")
+        scroll:SetShown(query ~= "")
         status:SetShown(query ~= "" and height == 0)
         panel:SetHeight(math.max(height + 8, 30))
         scroll:SetVerticalScroll(0)
@@ -294,9 +298,8 @@ local function createSearchPage(pages)
         refresh()
     end
     search:HookScript("OnTextChanged", refresh)
-    canvas:SetScript("OnShow", refreshIndex)
+    canvas:HookScript("OnShow", refreshIndex)
     refreshIndex()
-    return canvas
 end
 
 function Watch.CreateOptions()
@@ -330,16 +333,16 @@ function Watch.CreateOptions()
         hint = "Use a different aspect reminder during combat. Your area setting applies again when combat ends.",
         choices = function() return aspectChoices("combatAspect", {{"off", "Use area setting"}}) end,
     }
+    aspects[#aspects + 1] = setting("trueshotReminder", "Trueshot Aura reminder", Watch.UpdateAspect,
+        "Warns when Trueshot Aura is missing if you have learned the spell.")
     aspects[#aspects + 1] = {heading = "Warnings"}
     aspects[#aspects + 1] = setting("combatOnly", "In combat only", nil,
         "Starts aspect reminders only in combat. Trueshot Aura uses its own rules.")
     aspects[#aspects + 1] = setting("hideMounted", "Ignore while mounted", nil,
         "Hides active reminders while mounted. HunterWatch rechecks after you dismount.")
-    aspects[#aspects + 1] = setting("trueshotReminder", "Trueshot Aura reminder", Watch.UpdateAspect,
-        "Warns when Trueshot Aura is missing if you have learned the spell.")
+    aspects[#aspects + 1] = setting("muteCheetahWarning", "Mute Cheetah or Pack warning", Watch.UpdateAspect,
+        "Mutes the sound for Cheetah and Pack warnings, including when either is active in combat.")
     aspects[#aspects + 1] = setting("aspectSound", "Play a warning sound")
-    aspects[#aspects + 1] = setting("muteCheetahWarning", "Mute Cheetah warning", Watch.UpdateAspect,
-        "Shows the warning icon without a sound when Aspect of the Cheetah is missing.")
     aspects[#aspects + 1] = {heading = "PvP"}
     aspects[#aspects + 1] = setting("battlegroundHawkReminder", "Hawk reminder in battlegrounds", Watch.UpdateAspect,
         "Reminds you to use Hawk. If WoW hides buff data, the reminder starts when you cast Cheetah.")
@@ -356,19 +359,35 @@ function Watch.CreateOptions()
             return choices
         end}
     aspects[#aspects + 1] = {actions = {
-        {label = "Move icon", action = function(self)
-            self:SetText(Watch.ToggleMove() and "Lock icon" or "Move icon")
+        {label = "Move", action = function(self)
+            self:SetText(Watch.ToggleMove() and "Lock" or "Move")
         end},
-        {label = "Reset icon", action = Watch.ResetPosition, hint = "Resets the aspect icon position."},
+        {label = "Reset", action = Watch.ResetPosition, hint = "Resets the aspect icon position."},
     }}
+    aspects[#aspects + 1] = {label = "Test alert", width = 212, action = function() Watch.Test("aspect") end}
 
     local function saveRaidSettings() end
+    local mainSpec = {
+        key = "mainSpec", label = "Main spec",
+        hint = "Checks your highest talent tree on instance entry and in the raid check when a main spec is selected.",
+        choices = function()
+            local choices = {{0, "Disabled"}}
+            for index, name in ipairs(Watch.hunterSpecNames) do
+                choices[#choices + 1] = {index, name}
+            end
+            return choices
+        end,
+    }
     local pages = {
         aspects,
         {title = "Auto Tracking", restore = Watch.UpdateTracking, note = "WoW can hide enemy creature types in PvP, so HunterWatch uses the selected PvP tracking mode. WoW can also block tracking changes during combat.",
             {heading = "Target matching"},
             setting("autoTrack", "Match tracking to my current target", Watch.UpdateTracking,
-                "Matches living, attackable creatures, including neutral ones."),
+                "Matches living, attackable creatures outside dungeons and raids, including neutral ones."),
+            setting("trackMarksmanshipOnly", "Tracking only in Marksmanship", Watch.UpdateTracking,
+                "Limits target matching and instance presets to builds with the most points in Marksmanship. PvP tracking uses its own setting."),
+            setting("combatTrack", "Allow switching in combat", Watch.UpdateTracking,
+                "Applies to creature tracking. Combat switches can be blocked by the game."),
             setting("trackNonAttackable", "Include non-attackable targets", Watch.UpdateTracking,
                 "Also matches friendly players, NPCs, and other non-attackable units with a readable tracking type."),
             {key = "trackingDelayMs", label = "Tracking switch delay", apply = Watch.UpdateTracking,
@@ -381,9 +400,7 @@ function Watch.CreateOptions()
                     return choices
                 end},
             setting("trackOnInstanceEntry", "Set tracking on instance entry", Watch.UpdateTracking,
-                "Chooses a tracking type once when you enter a supported dungeon or raid. You can change it afterward."),
-            setting("combatTrack", "Allow switching in combat", Watch.UpdateTracking,
-                "Applies to creature tracking. Combat switches can be blocked by the game."),
+                "Chooses tracking once when you enter a supported dungeon or raid. You can change it manually afterward."),
             setting("trackingLocked", "Lock creature tracking", Watch.UpdateTracking,
                 "Keeps your current tracking when you select a creature."),
             {heading = "PvP"},
@@ -396,15 +413,19 @@ function Watch.CreateOptions()
         {title = "Feign Death", restore = Watch.CancelFeignCheck,
             note = "Checks hostile PvE creatures. Enemy nameplates help detect nearby attackers.",
             {heading = "Warnings"},
-            setting("feignAlert", "Warn if a creature still targets me", Watch.CancelFeignCheck,
+            setting("feignAlert", "Warn if a creature still targets me (Beta)", Watch.CancelFeignCheck,
                 "Warns if the same hostile creature still targets you at both checks after Feign Death."),
             setting("feignSound", "Play a warning sound"),
+            warningDuration("feignWarningDuration"),
             test("feign"),
         },
         {title = "Pet", restore = Watch.UpdatePet,
+            note = "Monitor your pet’s presence, health, happiness, and Growl autocast.",
             {heading = "Warnings"},
             setting("petPresenceAlert", "Warn if my pet is missing or dead", Watch.UpdatePet,
-                "Warns when your pet dies. Also warns Beast Mastery hunters if their pet is missing. Dismissing your pet suppresses this reminder."),
+                "Warns if your pet is still dead four seconds after combat ends or after its death is detected outside combat. Also warns Beast Mastery hunters if their pet is missing. Dismissing your pet suppresses this reminder."),
+            setting("petBeastMasteryOnly", "Track pet only in Beast Mastery", Watch.UpdatePet,
+                "Limits automatic pet warnings and the low-health icon to Beast Mastery."),
             setting("petHealthAlert", "Show low pet health icon", Watch.UpdatePet,
                 "Shows a glowing Mend Pet icon over the happiness indicator below the health threshold. Left-click the indicator to cast Mend Pet if learned."),
             {key = "petHealthThreshold", label = "Low pet health threshold (%)", numeric = true, apply = Watch.UpdatePet,
@@ -415,17 +436,19 @@ function Watch.CreateOptions()
             setting("petGrowlAlert", "Warn if Growl autocast is on", Watch.UpdatePet,
                 "Warns outside combat in dungeons or raids when another group member is assigned as tank."),
             setting("petSound", "Play a warning sound", Watch.UpdatePet),
+            warningDuration("petWarningDuration"),
+            test("pet"),
         },
         {title = "Ammunition", restore = Watch.UpdateAmmo, note = "Only counts the selected ammo in your quiver or ammo pouch.",
             {heading = "Warnings"},
             setting("ammoAlert", "Warn about low, missing or wrong ammo", Watch.UpdateAmmo,
-                "The first low-ammo warning appears in chat. Joining a party or raid outside PvP uses a raid warning if ammo is low, missing or wrong."),
+                "Low ammo appears in chat. Critical, empty, missing or wrong ammo also uses the raid warning display."),
             setting("ammoOutOfCombatOnly", "Warn out of combat only", Watch.UpdateAmmo,
                 "Checks ammunition only out of combat, including when combat ends."),
             {key = "ammoThreshold", label = "Low ammo threshold", numeric = true, apply = Watch.UpdateAmmo,
-                hint = ("Default: 0 (automatic). Uses half your quiver or ammo pouch capacity, up to %d shots. Enter %d or more for a fixed threshold. Low ammo appears in chat. At %d shots or fewer, a raid warning also appears.")
-                    :format(Watch.maxAutomaticAmmoThreshold, Watch.criticalAmmoThreshold + 1, Watch.criticalAmmoThreshold)},
+                hint = "Use 0 for chat warnings at 50% of quiver or ammo pouch capacity. A fixed value changes only the chat threshold. The raid warning always uses 25%."},
             setting("ammoSound", "Play a warning sound"),
+            warningDuration("ammoWarningDuration"),
             test("ammo"),
         },
         {title = "Raid Check", restore = saveRaidSettings,
@@ -468,27 +491,19 @@ function Watch.CreateOptions()
                 hint = "Checks whether the selected saved equipment set is fully equipped. Default: No set check.",
                 choices = Watch.RaidEquipmentSetChoices},
             {label = "Test check", action = Watch.TestRaidCheck},
+            {heading = "Specialization"},
+            mainSpec,
         },
     }
 
     local overview, page, overviewScroll = createPage("HunterWatch", false, Watch.icon)
-    label(page, "Hunter alerts and tracking for World of Warcraft: Forever. Manage aspects, pets, ammunition, and raid readiness.", "GameFontHighlight", 19, -58, 420)
+    label(page, "Hunter alerts and tracking for WoW. Manage aspects, pets, ammunition, and raid readiness.", "GameFontHighlight", 19, -58, 420)
     divider(page, -101)
-    label(page, "Raid warnings", "GameFontNormal", 19, -119, 420)
-    local durationRange = Watch.numericRanges.raidWarningDuration
-    local duration = {key = "raidWarningDuration", label = "Raid warning duration (s)", numeric = true,
-        hint = ("Sets how long HunterWatch raid warnings stay on screen. Enter %d to %d seconds. Default: %d seconds.")
-            :format(durationRange[1], durationRange[2], Watch.DefaultValue("raidWarningDuration"))}
-    local syncDuration = createSettingRow(page, duration, -145)
-    overview:HookScript("OnShow", syncDuration)
-    syncDuration()
-
-    divider(page, -184)
-    label(page, "Chat commands", "GameFontNormal", 19, -202, 420)
-    local commandY = -220
+    label(page, "Chat commands", "GameFontNormal", 19, -119, 420)
+    local commandY = -137
     local commands = {
         "/hw — open options",
-        "/hw check — show the current status in chat",
+        "/hw status — show the current status in chat",
         "/hw aspects — check your aspect",
         "/hw trueshot — check Trueshot Aura",
         "/hw tracking — check target tracking",
@@ -526,17 +541,14 @@ function Watch.CreateOptions()
         local child = Settings.RegisterCanvasLayoutSubcategory(category, createSettingsPage(definition), definition.title)
         Settings.RegisterAddOnCategory(child)
     end
-    local searchPages = {{title = "HunterWatch", {heading = "Raid warnings"}, duration}}
-    for _, definition in ipairs(pages) do searchPages[#searchPages + 1] = definition end
-    local searchCategory = Settings.RegisterCanvasLayoutSubcategory(category, createSearchPage(searchPages), "Search")
-    Settings.RegisterAddOnCategory(searchCategory)
+    attachSettingsSearch(overview, overviewScroll, footer, pages)
 
     SLASH_HUNTERWATCH1 = "/hw"
     SlashCmdList.HUNTERWATCH = function(message)
         local command, kind = message:lower():match("^%s*(%S+)%s*(.-)%s*$")
-        if command == "check" then
+        if command == "status" then
             if not Watch.Check(kind) then
-                DEFAULT_CHAT_FRAME:AddMessage("HW - Usage: /hw [check|aspects|trueshot|tracking|pet|feign|ammo|raid]", 1, 1, 1)
+                DEFAULT_CHAT_FRAME:AddMessage("HW - Usage: /hw [status|aspects|trueshot|tracking|pet|feign|ammo|raid]", 1, 1, 1)
             end
             return
         end

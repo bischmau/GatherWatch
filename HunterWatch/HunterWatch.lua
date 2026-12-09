@@ -24,26 +24,25 @@ local aspectDefaults = {
 local defaults = {
     combatOnly = true, hideMounted = true, aspectSound = true, trueshotReminder = true,
     muteCheetahWarning = false,
-    raidWarningDuration = 6,
+    ammoWarningDuration = 6, feignWarningDuration = 6, petWarningDuration = 6,
     battlegroundHawkReminder = true,
     battlegroundTrueshotReminder = true,
-    autoTrack = true, trackNonAttackable = false, combatTrack = false, pvpTracking = "humanoids",
+    mainSpec = 0,
+    autoTrack = true, trackMarksmanshipOnly = true, trackNonAttackable = false, combatTrack = false, pvpTracking = "humanoids",
     trackingLocked = false, trackingDelayMs = 1000, trackOnInstanceEntry = true,
-    feignAlert = true, feignSound = true, ammoAlert = true, ammoSound = true,
+    feignAlert = false, feignSound = true, ammoAlert = true, ammoSound = true,
     ammoOutOfCombatOnly = true,
     petPresenceAlert = false, petHealthAlert = false, petHappinessAlert = true, petGrowlAlert = true, petSound = true,
-    petHealthThreshold = 25,
+    petHealthThreshold = 25, petBeastMasteryOnly = false,
     ammoThreshold = 0, iconSize = 44, x = 0, y = 160,
     raidCheck = true, raidFoodID = 250072, raidFlaskID = 13511, raidElixirID = 13452,
     raidFoodMinimum = 20, raidFlaskMinimum = 2, raidElixirMinimum = 5, raidAmmoMinimum = 1600,
     raidWaterMinimum = 20, raidHealingPotionMinimum = 5, raidManaPotionMinimum = 5,
     raidDurabilityMinimum = 75, raidEquipmentSet = -1,
 }
-Watch.criticalAmmoThreshold = 400
-Watch.maxAutomaticAmmoThreshold = 1000
 Watch.numericRanges = {
     petHealthThreshold = {1, 100},
-    raidWarningDuration = {4, 15},
+    ammoWarningDuration = {4, 15}, feignWarningDuration = {4, 15}, petWarningDuration = {4, 15},
     ammoThreshold = {0, 10000},
     raidFoodID = {0, 9999999}, raidFlaskID = {0, 9999999}, raidElixirID = {0, 9999999},
     raidFoodMinimum = {0, 1000}, raidFlaskMinimum = {0, 1000}, raidElixirMinimum = {0, 1000},
@@ -58,7 +57,6 @@ end
 function Watch.ClampNumber(key, value)
     local range = Watch.numericRanges[key]
     local minimum = range[1]
-    if key == "ammoThreshold" and value > 0 then minimum = Watch.criticalAmmoThreshold + 1 end
     return math.max(minimum, math.min(range[2], math.floor(value)))
 end
 Watch.trackingDelays = {500, 1000, 2000}
@@ -269,7 +267,7 @@ hud:SetScript("OnHide", hideAspectTooltip)
 local function render()
     local moveIcon = unlocked and Watch.icon
     local hideReminder = reminderHiddenByMount()
-    local texture = moveIcon
+    local texture = Watch.aspectPreview and aspectIcon.previewTexture or moveIcon
     if not texture and not hideReminder then texture = activeAspect or activeTrueshot end
     if unlocked or hideReminder or not activeAspect then hideAspectTooltip(hud) end
     if texture then aspectIcon:SetTexture(texture) end
@@ -312,11 +310,15 @@ local function chatWarning(category, message, prefixColor, test)
     DEFAULT_CHAT_FRAME:AddMessage(testLabel .. (prefixColor or warningYellow) .. prefix .. "|r " .. message, 1, 1, 1)
 end
 
+local warningDurationKeys = {
+    Ammo = "ammoWarningDuration", Feign = "feignWarningDuration", Pet = "petWarningDuration",
+}
+
 local function announce(category, message, chatMessage, sound, test)
     local title = category .. " Alert"
     local text = title .. ": " .. message
-    RaidWarningUtil.AddMessage((test and testPrefix or "") .. text, ChatTypeInfo.RAID_WARNING, db.raidWarningDuration)
-    chatWarning(title, chatMessage, nil, test)
+    RaidWarningUtil.AddMessage((test and testPrefix or "") .. text, ChatTypeInfo.RAID_WARNING, db[warningDurationKeys[category]])
+    if chatMessage then chatWarning(title, chatMessage, nil, test) end
     ping(sound)
 end
 
@@ -349,16 +351,9 @@ local function expectedAspect()
 end
 
 local function aspectSoundEnabled(expected)
-    return db.aspectSound and (expected ~= 5118 or not db.muteCheetahWarning)
+    return db.aspectSound and (not db.muteCheetahWarning or (expected ~= 5118 and expected ~= 13159))
 end
 
-function Watch.Test(kind)
-    if kind == "feign" then
-        announce("Feign", feignMessage, feignChat, db.feignSound, true)
-    elseif kind == "ammo" then
-        announce("Ammo", "50 shots left", "You have 50 shots left in your ammo bag.", db.ammoSound, true)
-    end
-end
 function Watch.SetIconSize()
     local size = db.iconSize
     hud:SetSize(size, size)
@@ -761,6 +756,7 @@ local function checkAfterRevive()
         recoveringFromDeath = false
         updateAspect()
         Watch.UpdatePet()
+        Watch.UpdateTracking()
     end)
 end
 
@@ -874,10 +870,45 @@ local generation = 0
 local targetChangedAt
 local waitForNewTarget = false
 local inPvPInstance = false
-local managedPvPTracking = {}
 local activePvPTracking
-local pvpExitAt
-local pvpClearTimer
+local trackingClearPending = false
+Watch.hunterSpecNames = {"Beast Mastery", "Marksmanship", "Survival"}
+
+local function primaryHunterTree()
+    if not C_SpecializationInfo or not C_Traits then return false end
+    local specGroup = safe(C_SpecializationInfo.GetActiveSpecGroup)
+    if not specGroup then return false end
+    local configID = safe(C_SpecializationInfo.GetCombatConfigIDForSpecGroup, specGroup)
+    local config = configID and safe(C_Traits.GetConfigInfo, configID)
+    local treeID = config and config.treeIDs and config.treeIDs[1]
+    local groups = treeID and safe(C_Traits.GetGroupDisplayInfoByTreeID, treeID)
+    if not groups or #groups ~= 3 then return false end
+
+    -- Forever displays the Hunter trees in Beast Mastery, Marksmanship, Survival order.
+    local bm, mm, survival = groups[1].groupID, groups[2].groupID, groups[3].groupID
+    local currencies = safe(C_Traits.GetGroupCurrencyInfo, configID, {bm, mm, survival})
+    if not currencies then return false end
+    local points = {}
+    for _, group in ipairs(currencies) do
+        local currency = group.currencyInfos and group.currencyInfos[1]
+        points[group.traitNodeGroupID] = currency and currency.spent or 0
+    end
+    local primary, highest = nil, 0
+    for index, group in ipairs(groups) do
+        local spent = points[group.groupID] or 0
+        if spent > highest then
+            primary, highest = index, spent
+        elseif spent == highest then
+            primary = nil
+        end
+    end
+    return primary
+end
+
+local function pveTrackingAllowed()
+    return not db.trackMarksmanshipOnly or primaryHunterTree() == 2
+end
+
 local function wantedTracking()
     local pvpTracking = pvpTrackingIDs[db.pvpTracking]
     local _, instanceType = IsInInstance()
@@ -886,7 +917,10 @@ local function wantedTracking()
         if not pvpTracking then return nil, nil, "PvP tracking disabled" end
         return pvpTracking, true, "battleground"
     end
-    if waitForNewTarget then return nil, nil, "waiting for a new target after PvP" end
+    if instanceType == "party" or instanceType == "raid" then
+        return nil, nil, "target matching disabled in dungeons and raids"
+    end
+    if waitForNewTarget then return nil, nil, "waiting for a new target after leaving an instance" end
     if safe(UnitExists, "target") ~= true then return nil, nil, "no readable target" end
     if safe(UnitIsDeadOrGhost, "target") ~= false then
         return nil, nil, "target is dead or its status is unavailable"
@@ -899,6 +933,7 @@ local function wantedTracking()
         return pvpTracking, true, "hostile player"
     end
     if not db.autoTrack then return nil, nil, "target matching disabled" end
+    if not pveTrackingAllowed() then return nil, nil, "automatic PvE tracking requires Marksmanship" end
     if not attackable and not db.trackNonAttackable then
         return nil, nil, "target is not attackable"
     end
@@ -935,6 +970,30 @@ local function trackingInstanceID()
     return plain(select(8, GetInstanceInfo()))
 end
 
+local mainSpecInstance
+function Watch.CheckMainSpecOnEntry(alreadyInside)
+    local _, kind = IsInInstance()
+    if kind ~= "party" and kind ~= "pvp" and kind ~= "raid" then
+        mainSpecInstance = nil
+        return
+    end
+    local id = trackingInstanceID()
+    if not id or (mainSpecInstance and mainSpecInstance.id == id and mainSpecInstance.kind == kind) then return end
+    local entry = {id = id, kind = kind}
+    mainSpecInstance = entry
+    if alreadyInside or db.mainSpec == 0 then return end
+
+    C_Timer.After(2, function()
+        local _, currentKind = IsInInstance()
+        if mainSpecInstance ~= entry or currentKind ~= kind or trackingInstanceID() ~= id then return end
+        local expected = Watch.hunterSpecNames[db.mainSpec]
+        local current = primaryHunterTree()
+        if expected and current and current ~= db.mainSpec then
+            chatWarning("Spec Alert", ("%s active. Main spec: %s."):format(Watch.hunterSpecNames[current], expected))
+        end
+    end)
+end
+
 local function updateTracking()
     generation = generation + 1
     local current = generation
@@ -948,52 +1007,17 @@ local function updateTracking()
     else
         appliedInstanceTracking = nil
     end
-    if instanceType == "arena" then return end
+    if trackingClearPending or safe(UnitIsDeadOrGhost, "player") ~= false then return end
     local pvpHere = instanceType == "pvp"
     if inPvPInstance ~= pvpHere then
         inPvPInstance = pvpHere
         activePvPTracking = nil
-        if pvpHere then
-            waitForNewTarget = false
-            pvpExitAt = nil
-            wipe(managedPvPTracking)
-            if pvpClearTimer then
-                pvpClearTimer:Cancel()
-                pvpClearTimer = nil
-            end
-        else
-            waitForNewTarget = true
-            pvpExitAt = next(managedPvPTracking) and GetTime() or nil
-        end
+        if pvpHere then waitForNewTarget = false end
     end
-    if pvpExitAt then
-        -- Tracking can be unavailable or restored by the client during the zone load.
-        if InCombatLockdown() or pvpClearTimer then return end
-        local elapsed = GetTime() - pvpExitAt
-        local entries = trackingEntries()
-        local needsConfirmation = false
-        for id in pairs(managedPvPTracking) do
-            local entry = entries[id]
-            if not entry or entry[2] then needsConfirmation = true end
-        end
-        if elapsed < 2 or (elapsed < 4 and needsConfirmation) then
-            pvpClearTimer = C_Timer.NewTimer(0.35, function()
-                pvpClearTimer = nil
-                updateTracking()
-            end)
-        else
-            pvpExitAt = nil
-        end
-        for id in pairs(managedPvPTracking) do
-            local entry = entries[id]
-            if entry and entry[2] then pcall(C_Minimap.SetTracking, entry[1], false) end
-        end
-        if pvpClearTimer then return end
-        wipe(managedPvPTracking)
-    end
+    if instanceType == "arena" then return end
     local preset
     if instanceID ~= appliedInstanceTracking and db.trackOnInstanceEntry
-        and not db.trackingLocked and not InCombatLockdown() then
+        and not db.trackingLocked and not InCombatLockdown() and pveTrackingAllowed() then
         preset = instanceEntryTracking[instanceID]
     end
     if not preset and targetChangedAt and not pvpHere then
@@ -1012,7 +1036,7 @@ local function updateTracking()
     local function confirm(retry)
         if current ~= generation then return end
         if preset then
-            if trackingInstanceID() ~= instanceID then return end
+            if appliedInstanceTracking == instanceID or trackingInstanceID() ~= instanceID then return end
         elseif wantedTracking() ~= wanted then
             return
         end
@@ -1027,6 +1051,7 @@ local function updateTracking()
             end
             return
         end
+        if preset then appliedInstanceTracking = instanceID end
         for id, other in pairs(entries) do
             if id ~= wanted and other[2] then pcall(C_Minimap.SetTracking, other[1], false) end
         end
@@ -1034,15 +1059,13 @@ local function updateTracking()
 
     local entry = trackingEntries()[wanted]
     if not entry then return end
-    if preset then appliedInstanceTracking = instanceID end
-    if pvpHere then managedPvPTracking[wanted] = true end
     if entry[2] then
         confirm(false)
         return
     end
     pcall(C_Minimap.SetTracking, entry[1], true)
     C_Timer.After(0.25, function() confirm(false) end)
-    if isPlayer then C_Timer.After(1.6, function() confirm(true) end) end
+    if preset or isPlayer then C_Timer.After(1.6, function() confirm(true) end) end
 end
 
 local function trackingTargetChanged()
@@ -1109,11 +1132,11 @@ local function countAmmoInBags(ammo, bagSubclass)
     return found, readable and total or nil, totalSlots
 end
 
-local function effectiveAmmoThreshold(ammo, slots)
-    if db.ammoThreshold > 0 then return db.ammoThreshold end
+local function ammoThresholds(ammo, slots)
     if not ammo or not slots or slots == 0 then return end
-    local stackSize = safe(C_Item.GetItemMaxStackSizeByID, ammo) or 200
-    return math.min(Watch.maxAutomaticAmmoThreshold, math.floor(slots * stackSize / 2))
+    local capacity = slots * (safe(C_Item.GetItemMaxStackSizeByID, ammo) or 200)
+    local chatThreshold = db.ammoThreshold > 0 and db.ammoThreshold or math.floor(capacity / 2)
+    return chatThreshold, math.floor(capacity / 4)
 end
 
 local function rangedWeaponSubclass()
@@ -1171,8 +1194,9 @@ local function updateAmmoAlerts()
         if countedAmmo ~= ammo then
             countedAmmo, lowAmmoWarned, criticalAmmoWarned = ammo, nil, nil
         end
-        local low = count <= effectiveAmmoThreshold(ammo, slots)
-        local critical = count <= Watch.criticalAmmoThreshold
+        local chatThreshold, raidThreshold = ammoThresholds(ammo, slots)
+        local low = chatThreshold and count <= chatThreshold
+        local critical = raidThreshold and count <= raidThreshold
         local warnLow = low and not lowAmmoWarned
         local warnCritical = critical and not criticalAmmoWarned
         lowAmmoWarned, criticalAmmoWarned = low, critical
@@ -1184,12 +1208,9 @@ local function updateAmmoAlerts()
         end
         ammoStatus = nil
         if warnCritical or (groupCheck and critical) then
-            announce("Ammo", ("Only %d shots in %s"):format(count, bagName),
-                ("You have only %d shots left in your %s."):format(count, bagName), db.ammoSound)
-        elseif groupCheck and low then
-            announce("Ammo", ("%d shots in %s"):format(count, bagName),
-                ("You have %d shots left in your %s."):format(count, bagName), db.ammoSound)
-        elseif warnLow then
+            announce("Ammo", ("Only %d shots in %s"):format(count, bagName), nil, db.ammoSound)
+        end
+        if warnLow or (groupCheck and low) then
             chatWarning("Ammo Alert", ("You have %d shots left in your %s."):format(count, bagName))
         end
     end
@@ -1278,6 +1299,29 @@ local petWarningDetails = {
     dead = {"Dead", "Your pet is dead"},
     happiness = {"Below Happy", "Feed your pet for 125% damage"},
 }
+
+function Watch.Test(kind)
+    if kind == "aspect" then
+        local preview = {}
+        Watch.aspectPreview = preview
+        aspectIcon.previewTexture = aspectTexture(13165) or Watch.icon
+        render()
+        ping(aspectSoundEnabled(13165))
+        C_Timer.After(5, function()
+            if Watch.aspectPreview ~= preview then return end
+            Watch.aspectPreview = nil
+            aspectIcon.previewTexture = nil
+            render()
+        end)
+    elseif kind == "feign" then
+        announce("Feign", feignMessage, feignChat, db.feignSound, true)
+    elseif kind == "ammo" then
+        announce("Ammo", "50 shots left", "You have 50 shots left in your ammo bag.", db.ammoSound, true)
+    elseif kind == "pet" then
+        local detail = petWarningDetails.dead
+        announce("Pet", detail[1], detail[2], db.petSound, true)
+    end
+end
 local petWarning, petCheckQueued
 local petHealthHighlight, petHealthCurve, petHealthCurveThreshold
 local petHappinessClick
@@ -1287,31 +1331,10 @@ local petHappinessTimer
 local nextPetHappinessWarning = 0
 local petDeathWarnAt
 local petHappinessDelay = 60
-local petDeathWarningDelay = 2
+local petDeathAfterCombatAt = 0
+local petMissingAfterTalentChangeAt = 0
 local revivePetSpells = {[982] = true, [23499] = true}
 
-local function isBeastMasteryBuild()
-    if not C_SpecializationInfo or not C_Traits then return false end
-    local specGroup = safe(C_SpecializationInfo.GetActiveSpecGroup)
-    if not specGroup then return false end
-    local configID = safe(C_SpecializationInfo.GetCombatConfigIDForSpecGroup, specGroup)
-    local config = configID and safe(C_Traits.GetConfigInfo, configID)
-    local treeID = config and config.treeIDs and config.treeIDs[1]
-    local groups = treeID and safe(C_Traits.GetGroupDisplayInfoByTreeID, treeID)
-    if not groups or #groups ~= 3 then return false end
-
-    -- The Forever Hunter talent frame displays Beast Mastery first.
-    local bm, mm, survival = groups[1].groupID, groups[2].groupID, groups[3].groupID
-    local currencies = safe(C_Traits.GetGroupCurrencyInfo, configID, {bm, mm, survival})
-    if not currencies then return false end
-    local points = {}
-    for _, group in ipairs(currencies) do
-        local currency = group.currencyInfos and group.currencyInfos[1]
-        points[group.traitNodeGroupID] = currency and currency.spent or 0
-    end
-    local bmPoints = points[bm] or 0
-    return bmPoints > (points[mm] or 0) and bmPoints > (points[survival] or 0)
-end
 
 local function petStatus()
     local exists = safe(UnitExists, "pet")
@@ -1388,7 +1411,7 @@ local function updateGrowl()
         growlWarned = false
     elseif enabled == true and not growlWarned and not InCombatLockdown() then
         growlWarned = true
-        announce("Pet", "Growl autocast on", "Growl autocast is on.\nYour group has a tank.", db.petSound)
+        announce("Pet", "Growl autocast on", "Growl autocast is on (tank assigned).", db.petSound)
     end
 end
 
@@ -1446,7 +1469,8 @@ local function readPetHealthFraction()
 end
 
 local function updatePetHealth()
-    if not db.petHealthAlert or safe(UnitExists, "pet") == false
+    if not db.petHealthAlert or (db.petBeastMasteryOnly and primaryHunterTree() ~= 1)
+        or safe(UnitExists, "pet") == false
         or safe(UnitIsDeadOrGhost, "pet") == true
         or recoveringFromDeath or safe(UnitIsDeadOrGhost, "player") then
         if petHealthHighlight then petHealthHighlight:SetAlpha(0) end
@@ -1507,6 +1531,12 @@ end
 local function updatePet(afterCombat)
     syncPetHappinessClick()
     updatePetHealth()
+    if db.petBeastMasteryOnly and primaryHunterTree() ~= 1 then
+        petWarning, petDeathWarnAt, growlWarned = nil, nil, false
+        petHappinessCheckAt = 0
+        stopPetHappinessTimer()
+        return
+    end
     if not db.petHappinessAlert then
         petHappinessCheckAt = 0
         stopPetHappinessTimer()
@@ -1532,20 +1562,27 @@ local function updatePet(afterCombat)
     if firstHappinessCheck then petHappinessCheckAt = 0 end
     if warning == "happiness" then
         if not db.petHappinessAlert then warning = nil end
-    elseif not db.petPresenceAlert or (warning == "missing" and not isBeastMasteryBuild()) then
+    elseif not db.petPresenceAlert or (warning == "missing" and primaryHunterTree() ~= 1) then
         warning = nil
     end
+    if warning == "missing" and GetTime() < petMissingAfterTalentChangeAt then return end
     if warning ~= "dead" then
         petDeathWarnAt = nil
     elseif warning ~= petWarning then
+        if InCombatLockdown() then return end
+        local now = GetTime()
         if not petDeathWarnAt then
-            local deadline = GetTime() + petDeathWarningDelay
-            petDeathWarnAt = deadline
-            C_Timer.After(petDeathWarningDelay, function()
-                if petDeathWarnAt == deadline then updatePet() end
-            end)
+            if now < petDeathAfterCombatAt then
+                petDeathWarnAt = petDeathAfterCombatAt
+            else
+                local deadline = now + 4
+                petDeathWarnAt = deadline
+                C_Timer.After(4, function()
+                    if petDeathWarnAt == deadline then updatePet() end
+                end)
+            end
         end
-        if GetTime() < petDeathWarnAt then return end
+        if now < petDeathWarnAt or now < petDeathAfterCombatAt then return end
     end
     local previousWarning = petWarning
     petWarning = warning
@@ -1568,6 +1605,19 @@ local function queuePetCheck()
     C_Timer.After(0.7, function()
         petCheckQueued = false
         updatePet()
+    end)
+end
+
+local function queuePetCheckAfterTalentChange()
+    local delay = 2
+    local readyAt = GetTime() + delay
+    petMissingAfterTalentChangeAt = readyAt
+    queuePetCheck()
+    C_Timer.After(delay, function()
+        if petMissingAfterTalentChangeAt == readyAt then
+            petMissingAfterTalentChangeAt = 0
+            updatePet()
+        end
     end)
 end
 
@@ -1631,10 +1681,10 @@ local function checkAmmo()
             ammoDetail = "no ammunition selected"
         end
     end
-    local threshold = effectiveAmmoThreshold(ammo, slots)
-    local thresholdText = threshold and tostring(threshold) or "auto"
-    if threshold and db.ammoThreshold == 0 then thresholdText = thresholdText .. " (auto)" end
-    report(("Ammunition: %s (threshold %s; warning %s)."):format(
+    local chatThreshold, raidThreshold = ammoThresholds(ammo, slots)
+    local thresholdText = chatThreshold and ("chat %d, raid warning %d"):format(chatThreshold, raidThreshold)
+        or "automatic thresholds unavailable"
+    report(("Ammunition: %s (%s; warning %s)."):format(
         ammoDetail, thresholdText, db.ammoAlert and "on" or "off"))
 end
 
@@ -1747,14 +1797,12 @@ function Watch.RaidEquipmentSetChoices()
     return choices
 end
 
-local function reportRaidCheck(manual, test)
+local function reportRaidCheck(test)
     local results = {}
-    local allMet = true
-    local readyGreen = "|cff40ff40"
     local function addResult(message, met, row)
-        allMet = allMet and met
+        if met then return end
         row = row or results
-        row[#row + 1] = (met and readyGreen or warningYellow) .. message .. "|r"
+        row[#row + 1] = warningYellow .. message .. "|r"
     end
     local function checkCount(label, count, minimum, bank, row)
         if count == nil then
@@ -1813,6 +1861,7 @@ local function reportRaidCheck(manual, test)
             addResult("No compatible ranged weapon", false)
         end
     end
+    local durabilityAndEquipment = {}
     if db.raidDurabilityMinimum > 0 then
         local lowest
         for slot = 1, 19 do
@@ -1827,32 +1876,36 @@ local function reportRaidCheck(manual, test)
             local displayed = math.floor(lowest * 10) / 10
             local message = ("Durability %g%%"):format(displayed)
             if lowest <= minimum then message = message .. (" (minimum %d%%)"):format(minimum) end
-            addResult(message, lowest >= minimum)
+            addResult(message, lowest >= minimum, durabilityAndEquipment)
         else
-            addResult("Durability unavailable", false)
+            addResult("Durability unavailable", false, durabilityAndEquipment)
         end
     end
     if db.raidEquipmentSet >= 0 then
         local name, _, _, equipped = safe(C_EquipmentSet and C_EquipmentSet.GetEquipmentSetInfo, db.raidEquipmentSet)
         if name and equipped ~= nil then
-            local message = "Equipment set: " .. name
+            local message = "Equipment: " .. name
             if not equipped then message = message .. " (not equipped)" end
-            addResult(message, equipped)
+            addResult(message, equipped, durabilityAndEquipment)
         else
-            addResult("Equipment set unavailable", false)
+            addResult("Equipment unavailable", false, durabilityAndEquipment)
         end
     end
-    if #results == 0 then
-        if manual then chatWarning("Raid check", "No configured checks apply.", warningYellow, test) end
-        return
+    if #durabilityAndEquipment > 0 then results[#results + 1] = table.concat(durabilityAndEquipment, " · ") end
+    if db.mainSpec > 0 then
+        local specAbbreviations = {"BM", "MM", "SV"}
+        local current = primaryHunterTree()
+        if current ~= db.mainSpec then
+            local currentSpec = specAbbreviations[current] or "unavailable"
+            addResult(("Spec: %s (active: %s)"):format(specAbbreviations[db.mainSpec], currentSpec), false)
+        end
     end
-    local status = allMet and "Ready." or "Needs attention."
-    local color = allMet and readyGreen or warningYellow
-    chatWarning("Raid check", status .. "\n" .. table.concat(results, "\n"), color, test)
+    if #results == 0 then return end
+    chatWarning("Raid check", table.concat(results, "\n"), "|cffffffff", test)
 end
 
 function Watch.TestRaidCheck()
-    reportRaidCheck(true, true)
+    reportRaidCheck(true)
 end
 
 local function checkFeign()
@@ -1868,7 +1921,7 @@ end
 local manualChecks = {
     aspects = checkAspects, trueshot = checkTrueshot, tracking = checkTracking,
     pet = checkPet, feign = checkFeign, ammo = checkAmmo,
-    raid = function() reportRaidCheck(true, false) end,
+    raid = function() reportRaidCheck() end,
 }
 
 function Watch.Check(kind)
@@ -1902,7 +1955,7 @@ local function updateRaidCheck()
         raidCheckTimer = nil
         local function finish()
             if db.raidCheck and safe(IsInRaid, LE_PARTY_CATEGORY_HOME) == true and Watch.Context() ~= "pvp" then
-                reportRaidCheck(false, false)
+                reportRaidCheck()
             end
         end
         if groupAmmoPending then
@@ -1924,8 +1977,89 @@ local function delayAspectAfterZoneChange(delay)
     end)
 end
 
+local runtime = {nextSpeedWarning = 0}
+function runtime.checkCombatWarnings()
+    if not InCombatLockdown() or safe(UnitIsDeadOrGhost, "player") ~= false then return end
+    local aspect = observedAspect()
+    if aspect == nil then aspect = combatAspectReading or (lastAspectInstance and lastAspect) end
+    local now = GetTime()
+    if aspect == 5118 or aspect == 13159 then
+        if now >= runtime.nextSpeedWarning then
+            runtime.nextSpeedWarning = now + 5
+            RaidWarningUtil.AddMessage(aspectLabels[aspect] .. " active in combat!", ChatTypeInfo.RAID_WARNING, 4)
+            ping(aspectSoundEnabled(aspect))
+        end
+    else
+        runtime.nextSpeedWarning = 0
+    end
+
+    if primaryHunterTree() ~= 2 then
+        runtime.trackingWarningShown = false
+        return
+    end
+    local entries = trackingEntries()
+    for _, entry in pairs(entries) do
+        if entry[2] then
+            runtime.trackingWarningShown = false
+            return
+        end
+    end
+    if next(entries) and not runtime.trackingWarningShown then
+        runtime.trackingWarningShown = true
+        chatWarning("Tracking Alert", "No tracking active.")
+    end
+end
+
+function runtime.finishInstanceExit()
+    local exit = runtime.exitCleanup
+    if not exit or InCombatLockdown() then return end
+    local entries = trackingEntries()
+    for _, entry in pairs(entries) do
+        if entry[2] then pcall(C_Minimap.SetTracking, entry[1], false) end
+    end
+    local aspect, _, instance = readAspect()
+    if exit.finalPass then
+        if aspect and not exit.aspectRecast and aspect == exit.aspect and instance == exit.auraInstance then
+            chatWarning("Aspect Alert", ("Remove %s from your buffs."):format(aspectLabels[aspect]))
+        end
+        runtime.exitCleanup = nil
+        trackingClearPending = false
+        updateTracking()
+        return
+    end
+
+    exit.aspect, exit.auraInstance = aspect, instance
+    if aspect and instance and not exit.aspectRecast then
+        safe(C_UnitAuras.CancelAuraByInstanceID, "player", instance)
+    end
+    exit.finalPass = true
+    C_Timer.After(1, function()
+        if runtime.exitCleanup == exit then runtime.finishInstanceExit() end
+    end)
+end
+
+function runtime.checkInstanceExit()
+    local _, kind = IsInInstance()
+    local instanced = kind == "party" or kind == "raid" or kind == "pvp"
+    local id = instanced and trackingInstanceID() or nil
+    if runtime.lastInstanceKind and (kind ~= runtime.lastInstanceKind or (id and runtime.lastInstanceID and id ~= runtime.lastInstanceID)) then
+        local exit = {}
+        runtime.exitCleanup = exit
+        appliedInstanceTracking = nil
+        trackingClearPending = true
+        waitForNewTarget = not instanced
+        C_Timer.After(0.5, function()
+            if runtime.exitCleanup == exit then runtime.finishInstanceExit() end
+        end)
+    end
+    runtime.lastInstanceKind = instanced and kind or nil
+    runtime.lastInstanceID = id or (instanced and runtime.lastInstanceID or nil)
+end
+
 local handlers = {
     PLAYER_ENTERING_WORLD = function(isInitialLogin, isReloadingUI)
+        runtime.checkInstanceExit()
+        Watch.CheckMainSpecOnEntry(isInitialLogin or isReloadingUI)
         stopPetHappinessTimer()
         wipe(openCheetahInteractions)
         cheetahAfterInteractionUntil = 0
@@ -1958,12 +2092,13 @@ local handlers = {
         updateAmmo()
         updateTracking()
         queuePetCheck()
-        if inPvPInstance then
-            C_Timer.After(0.5, function()
-                local _, instanceType = IsInInstance()
-                if inPvPInstance and instanceType ~= "pvp" then updateTracking() end
-            end)
+        if InCombatLockdown() and not runtime.combatWarnings then
+            runtime.combatWarnings = C_Timer.NewTicker(1, runtime.checkCombatWarnings)
         end
+        C_Timer.After(0.75, function()
+            runtime.checkInstanceExit()
+            updateTracking()
+        end)
     end,
     SPELLS_CHANGED = function()
         refreshSpells()
@@ -1974,13 +2109,19 @@ local handlers = {
     TRAIT_CONFIG_UPDATED = function()
         refreshSpells()
         updateAspect()
-        queuePetCheck()
+        updateTracking()
+        queuePetCheckAfterTalentChange()
     end,
-    ACTIVE_TALENT_GROUP_CHANGED = queuePetCheck,
+    ACTIVE_TALENT_GROUP_CHANGED = function()
+        updateTracking()
+        queuePetCheckAfterTalentChange()
+    end,
     UNIT_AURA = function(unit, updateInfo)
         if unit == "player" then updatePlayerAuras(updateInfo) end
     end,
     PLAYER_REGEN_DISABLED = function()
+        petDeathWarnAt = nil
+        if not runtime.combatWarnings then runtime.combatWarnings = C_Timer.NewTicker(1, runtime.checkCombatWarnings) end
         stopPetHappinessTimer()
         dismissedAspect, dismissedContext = nil, nil
         updateAspect()
@@ -1988,6 +2129,14 @@ local handlers = {
         queuePetCheck()
     end,
     PLAYER_REGEN_ENABLED = function()
+        local petDeathDeadline = GetTime() + 4
+        petDeathAfterCombatAt = petDeathDeadline
+        C_Timer.After(4, function()
+            if db.petPresenceAlert and petDeathAfterCombatAt == petDeathDeadline then updatePet() end
+        end)
+        if runtime.combatWarnings then runtime.combatWarnings:Cancel() end
+        runtime.combatWarnings, runtime.trackingWarningShown, runtime.nextSpeedWarning = nil, false, 0
+        runtime.finishInstanceExit()
         syncPetHappinessClick()
         stopPetHappinessTimer()
         if db.petHappinessAlert then
@@ -2010,6 +2159,7 @@ local handlers = {
         queuePetCheck()
     end,
     PLAYER_DEAD = function()
+        generation = generation + 1
         beginAspectRecovery()
         updatePetHealth()
         petWarning = nil
@@ -2084,6 +2234,7 @@ local handlers = {
         end
     end,
     ZONE_CHANGED_NEW_AREA = function()
+        runtime.checkInstanceExit()
         combatAspectReading = nil
         trueshotWasMissing = false
         trueshotInstance = nil
@@ -2113,7 +2264,10 @@ local handlers = {
         spellID = plain(spellID)
         if not spellID then return end
         local aspect = aspectID(spellID)
-        if aspect then checkAspectAfterCast(aspect) end
+        if aspect then
+            if runtime.exitCleanup then runtime.exitCleanup.aspectRecast = true end
+            checkAspectAfterCast(aspect)
+        end
         if trueshotRanks[spellID] then
             trueshotWasMissing = false
             C_Timer.After(0, updateAspect)
@@ -2184,6 +2338,12 @@ events:SetScript("OnEvent", function(self, event, ...)
         if db.pvpTracking ~= "off" and not pvpTrackingIDs[db.pvpTracking] then
             db.pvpTracking = defaults.pvpTracking
         end
+        if type(db.raidWarningDuration) == "number" then
+            for _, key in pairs(warningDurationKeys) do
+                if db[key] == nil then db[key] = db.raidWarningDuration end
+            end
+        end
+        db.raidWarningDuration = nil
         for key, value in pairs(defaults) do
             if type(db[key]) ~= type(value) then db[key] = value end
         end
