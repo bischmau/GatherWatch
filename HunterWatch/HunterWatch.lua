@@ -983,7 +983,7 @@ function Watch.CheckMainSpecOnEntry(alreadyInside)
     mainSpecInstance = entry
     if alreadyInside or db.mainSpec == 0 then return end
 
-    C_Timer.After(2, function()
+    C_Timer.After(4, function()
         local _, currentKind = IsInInstance()
         if mainSpecInstance ~= entry or currentKind ~= kind or trackingInstanceID() ~= id then return end
         local expected = Watch.hunterSpecNames[db.mainSpec]

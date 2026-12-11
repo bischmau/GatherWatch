@@ -12,6 +12,8 @@ Keep the right aspect up, track your target, and check your pet, ammunition, and
 2. Restart WoW for a new installation. For an update, use `/reload`.
 3. Open **Esc → Options → AddOns → HunterWatch**, or type `/hw`.
 
+On Windows, run `.\Update-HunterWatch.ps1` in PowerShell from the checkout to copy changed or missing add-on files into WoW. Use `-WhatIf` to preview the update. If WoW is installed elsewhere, pass `-AddOnsPath` with the path to its `_forever_\Interface\AddOns` directory.
+
 ## Features
 
 - **Aspects & Trueshot Aura** show a glowing icon when a required buff is missing. Set aspects by area or combat state, with separate battleground reminders where WoW makes detection possible.
@@ -36,5 +38,7 @@ Type `/hw check` for current status. Use **Search** in the HunterWatch settings 
 ![HunterWatch low ammunition warning in the WoW chat window](screenshots/ammunition-warning.png)
 
 ## Development
+
+Run `.\Push-HunterWatch.ps1 -Message 'Describe your changes'` in PowerShell to stage all changes in the checkout, commit any staged changes, and push the current branch to its configured upstream. Use `-WhatIf` to preview the operation. The local branch needs an existing commit and a configured remote upstream.
 
 HunterWatch was developed with assistance from OpenAI Codex.

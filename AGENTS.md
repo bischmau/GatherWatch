@@ -1,16 +1,71 @@
 # HunterWatch
 
-HunterWatch ist ein eigenständiges Jäger-Addon für World of Warcraft: Forever. Zielclient ist Forever 1.60.1 mit TOC-Interface `16001`. Einstellungen, Chatmeldungen und die mitgelieferte Dokumentation sind auf Englisch.
+HunterWatch ist ein eigenständiges Jäger-Addon für World of Warcraft: Forever. Einstellungen, Chatmeldungen und Dokumentation sind auf Englisch.
+
+Der auslieferbare Addon-Ordner ist `HunterWatch/`. Die Projektübersicht steht in `README.md`, die Bedienungsanleitung in `HunterWatch/README.txt`.
+
+## Arbeitskopie
+
+- Entwickle im separaten Git-Checkout. Behandle `D:\Games\WOW\World of Warcraft\_forever_\Interface\AddOns\HunterWatch` als schreibgeschützt.
+- Installiere Änderungen nur auf ausdrücklichen Auftrag. Vergleiche bei Abweichungen zuvor Arbeitskopie und Spielinstallation.
+- Verwende zur Installation ausschließlich den Repository-Unterordner `HunterWatch/`.
+- Führe bei einem beauftragten Update der Spielinstallation `.\Update-HunterWatch.ps1` aus dem Repository-Stamm aus.
+
+## Versionierung
+
+- Erhöhe die Patch-Version einmal pro abgeschlossener funktionaler Änderung oder zusammengehörigem Änderungspaket, einschließlich Bugfixes und Performance-Optimierungen.
+- Andere Versionsänderungen nur auf ausdrücklichen Auftrag.
+- Keine Versionserhöhung bei reinen Analysen, Dokumentationsänderungen oder Refactorings ohne funktionale Auswirkungen.
+- Halte Versionsangaben in TOC und Dokumentation konsistent.
+- Erstelle Tags und GitHub-Releases nur auf ausdrücklichen Auftrag.
 
 ## Code und Kompatibilität
 
-- `HunterWatch/HunterWatch.lua` enthält die Addon-Logik, Ereignisse und Erinnerungen. `HunterWatch/Options.lua` enthält das Einstellungsmenü. Die Ladereihenfolge steht in `HunterWatch/HunterWatch.toc`.
-- Verwende Lua und WoW-APIs, die der Zielclient unterstützt. Prüfe bei Änderungen an Zaubern, Tracking oder klickbaren Warnungen die Kampfrestriktionen und behalte die vorhandenen Schutzprüfungen bei.
-- `HunterWatchDB` wird pro Charakter gespeichert. Bestehende Einstellungen müssen beim Aktualisieren erhalten bleiben. Ergänze fehlende Werte über die vorhandenen Defaults und migriere alte Werte, wenn sich ihre Bedeutung oder Struktur ändert.
-- Halte `HunterWatch/README.txt` bei Änderungen an Befehlen, Einstellungen oder Standardwerten aktuell. Passe `README.md` an, wenn sich die Funktionsübersicht oder Installation ändert. Bei einem Versionswechsel müssen TOC und Versionsangabe in `HunterWatch/README.txt` übereinstimmen.
+- `HunterWatch/HunterWatch.lua`: Addon-Logik, Ereignisse und Erinnerungen.
+- `HunterWatch/Options.lua`: Einstellungsmenü.
+- `HunterWatch/HunterWatch.toc`: Ladereihenfolge. Stelle sicher, dass Abhängigkeiten vor dem ersten Zugriff geladen werden.
+- Verwende ausschließlich vom Zielclient unterstützte Lua- und WoW-APIs.
+- Berücksichtige bei Zaubern, Tracking und klickbaren Warnungen die Kampfrestriktionen. Erhalte bestehende Schutzprüfungen.
 
-## Testen und Installieren
+## Dokumentation und Projektwissen
 
-- Prüfe geänderte Lua-Dateien mit einem kompatiblen Lua-Syntaxprüfer, sofern verfügbar. Für WoW-API, Ereignisse und Kampfverhalten ist ein Test im Forever-Client erforderlich.
-- Öffne nach einem Update mit `/reload` das Einstellungsmenü über `/hw` und prüfe den betroffenen Ablauf. `/hw check` zeigt den aktuellen Status. Verwende für Tests gezielter Funktionen die in `HunterWatch/README.txt` beschriebenen Befehle. Gib an, welche Ingame-Prüfungen noch ausstehen.
-- Entwickle in der Git-Arbeitskopie. Der lokale Testclient lädt das Addon aus `D:\Games\WOW\World of Warcraft\_forever_\Interface\AddOns\HunterWatch`. Vergleiche bei Abweichungen die Dateien beider Kopien, bevor du eine Testversion installierst. Für eine Installation werden die Dateien aus dem Repository-Unterordner `HunterWatch/` verwendet.
+- Aktualisiere `HunterWatch/README.txt` bei Änderungen an Befehlen, Einstellungen oder Standardwerten.
+- Aktualisiere `README.md` bei Änderungen der Funktionsübersicht oder Installation.
+- Verwende das Open Knowledge Format (OKF) unter `knowledge/` mit `index.md` als Einstiegspunkt.
+- Dokumentiere relevantes, nicht unmittelbar aus dem Code ersichtliches Wissen, insbesondere Designentscheidungen, Berechnungsregeln und technische Einschränkungen.
+- Halte Wissensdateien kompakt, thematisch getrennt, redundanzfrei und aktuell.
+- Lies Wissensdateien nur bei konkretem Bedarf. Aktualisiere sie nur bei tatsächlichen Wissensänderungen.
+
+## Performance
+
+- Vermeide blockierende Operationen sowie unnötige Berechnungen, Tabellenallokationen, API-Abfragen und UI-Aktualisierungen.
+- Berücksichtige große Datenbestände, lange Spielsitzungen und häufig ausgelöste Ereignisse.
+- Stelle eine zuverlässige Cache-Invalidierung sicher.
+- Prüfe bei Ziel- und Spielzustandswechseln, ob Timer abgebrochen oder neu gestartet werden müssen.
+- Optimiere nur bei nachvollziehbarem Nutzen.
+
+## Datenintegrität
+
+- Erhalte bestehende Nutzerdaten und Einstellungen.
+- `HunterWatchDB` wird pro Charakter gespeichert. Ergänze fehlende Werte über bestehende Defaults und migriere alte Werte bei Änderungen ihrer Bedeutung oder Struktur.
+
+## Prüfung
+
+- Prüfe Änderungen mit `git diff --check`.
+- Prüfe geänderte Lua-Dateien mit einem kompatiblen Lua-Parser, falls verfügbar.
+- Prüfe Laufzeitänderungen nach ausdrücklich beauftragter Testinstallation mit `/reload` im betroffenen Spielablauf.
+- Nenne ausstehende WoW-Laufzeitprüfungen.
+
+## Code-Reviews
+
+- Unterscheide bestätigte Fehler, potenzielle Risiken, bewusste Designentscheidungen und Verbesserungsvorschläge.
+- Bewerte Auffälligkeiten anhand ihrer tatsächlichen Auswirkungen im Forever-Client.
+- Nimm bei reinen Prüfaufträgen keine Codeänderungen vor.
+
+## Repository
+
+- GitHub: https://github.com/bischmau/HunterWatch
+- Verwende den lokalen Git-Checkout als primäre Arbeitsgrundlage.
+- Greife nur bei Bedarf auf das Remote-Repository zu.
+- Pushe keine sensiblen oder privaten Daten.
+- Führe Pulls, Commits und Pushes nur auf ausdrücklichen Auftrag durch.

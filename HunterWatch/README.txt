@@ -1,4 +1,4 @@
-HunterWatch 1.4.221
+HunterWatch 1.4.222
 World of Warcraft: Forever 1.60.1
 
 INSTALLATION

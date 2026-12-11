@@ -4,7 +4,7 @@
 ## Category: Hunter
 ## Category-enUS: Hunter
 ## IconTexture: Interface\Icons\INV_Weapon_Bow_07
-## Version: 1.4.221
+## Version: 1.4.222
 ## SavedVariablesPerCharacter: HunterWatchDB
 
 HunterWatch.lua
