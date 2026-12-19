@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: GatherWatch
+## Notes: Gathering reminders in World of Warcraft: Forever.
+## Category: Professions
+## Category-enUS: Professions
+## IconTexture: Interface\Icons\Trade_Mining
+## Version: 1.0.14
+## SavedVariables: GatherWatchCooldowns
+## SavedVariablesPerCharacter: GatherWatchDB
+
+GatherWatch.lua
+Options.lua
