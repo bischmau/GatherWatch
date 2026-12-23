@@ -11,12 +11,15 @@ local function safe(fn, ...)
 end
 
 Watch.icon = "Interface\\Icons\\Trade_Mining"
-local defaults = {tracking = "auto", sound = true, chat = false, iconSize = 44, x = 0, y = 160,
+local defaults = {tracking = "auto", sound = true, chat = false, iconSize = 44, x = -144, y = 160,
     world = true, capital = true, party = true, raid = true, pvp = true,
     pick = true, knife = true, spanner = true, microAdjustor = true, runedRod = true, trainer = true,
-    delay = 3, raidWarning = true, raidWarningDuration = 6, cooldownChat = true,
-    alchemyCooldowns = true, moonclothCooldown = true, saltCooldown = true}
+    loginDelay = 4, zoneDelay = 2, reviveDelay = 0.55,
+    raidWarning = true, raidWarningDuration = 6, cooldownChat = true,
+    alchemyCooldowns = true, moonclothCooldown = true, saltCooldown = true, linkReagentBag = true}
 local db, unlocked, missing, preview, waiting
+local delayKey, alertDeadline
+local trackingBeforeCombat
 local minerals, herbs = 2580, 2383
 local labels = {[minerals] = "Find Minerals", [herbs] = "Find Herbs"}
 local trackedByID = {[minerals] = true, [herbs] = true}
@@ -27,7 +30,10 @@ function Watch.DefaultValue(key)
 end
 
 function Watch.ClampNumber(key, value)
-    if key == "delay" then return math.max(0, math.min(60, math.floor(value))) end
+    if key == "loginDelay" or key == "zoneDelay" or key == "reviveDelay" then
+        local seconds = key == "reviveDelay" and math.floor(value * 100 + 0.5) / 100 or math.floor(value)
+        return math.max(0, math.min(60, seconds))
+    end
     if key == "raidWarningDuration" then return math.max(4, math.min(15, math.floor(value))) end
     return math.max(20, math.min(128, math.floor(value)))
 end
@@ -116,17 +122,30 @@ local icons = {
 local function hideTooltip(self)
     if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
 end
+local function visibleTracking()
+    if not unlocked and not preview and not waiting and labels[missing] then return missing end
+end
+
+local function clickableTracking()
+    local id = visibleTracking()
+    if id and (not InCombatLockdown() or id == trackingBeforeCombat) then return id end
+end
+
 hud:SetScript("OnEnter", function(self)
     if unlocked then return end
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetText("GatherWatch")
-    GameTooltip:AddLine("LMB: Dismiss alert", 0.75, 0.75, 0.75, true)
+    if clickableTracking() then
+        GameTooltip:AddLine("LMB: Enable tracking", 0.75, 0.75, 0.75, true)
+    end
+    GameTooltip:AddLine("RMB: Dismiss alert", 0.75, 0.75, 0.75, true)
     GameTooltip:Show()
 end)
 hud:SetScript("OnLeave", hideTooltip)
 hud:SetScript("OnHide", hideTooltip)
 
 local function render()
+    if not InCombatLockdown() then trackingBeforeCombat = visibleTracking() end
     local id = preview and minerals or (not waiting and missing) or (unlocked and minerals)
     hud:EnableMouse(id ~= nil)
     if id then
@@ -151,8 +170,8 @@ function Watch.ResetPosition()
     placeHUD()
 end
 
-local function trackingEntries()
-    local entries = {}
+local function trackingEntries(findInactive)
+    local entries = not findInactive and {}
     local count = safe(C_Minimap.GetNumTrackingTypes) or 0
     for index = 1, count do
         local value, _, active, _, _, id = safe(C_Minimap.GetTrackingInfo, index)
@@ -161,7 +180,14 @@ local function trackingEntries()
             label, active, id = plain(value.name), plain(value.active), plain(value.spellID)
         end
         id = trackedByID[id] and id or trackedByName[label]
-        if id and active ~= nil then entries[id] = active == true or active == 1 end
+        if id and active ~= nil then
+            local enabled = active == true or active == 1
+            if findInactive then
+                if id == findInactive and not enabled then return index end
+            else
+                entries[id] = enabled
+            end
+        end
     end
     return entries
 end
@@ -340,7 +366,8 @@ local function groupRemaining(group, now)
         if count == 0 then return nil, true end
         if not count then return end
         local start, duration, enabled = safe(C_Container and C_Container.GetItemCooldown, group.item)
-        if start and duration and enabled == 1 and duration > 2 then
+        if not start or not duration or enabled ~= 1 then return end
+        if duration > 2 then
             return math.max(0, start + duration - now)
         end
         return 0
@@ -418,7 +445,7 @@ function Watch.CheckCooldowns()
 end
 
 local cooldownTimer, cooldownRefresh, scheduledCooldown
-local cooldownLoginDelay, announceReadyCooldowns
+local cooldownLoginDelay, announceReadyCooldowns, saltTransferDelay
 local function updateCooldowns()
     local deadlines = db.cooldownEnds
     local nextDeadline, ready
@@ -431,12 +458,25 @@ local function updateCooldowns()
         local saved = character and (GatherWatchCooldowns[character] or {})
         for _, group in ipairs(cooldownGroups) do
             local key = group.key
+            local deadline = deadlines[key]
+            local knownSaltEnd = group.item and math.max(deadline or 0, saved and saved[key] or 0)
+            local saltStillCooling = knownSaltEnd and knownSaltEnd > now
             if not canTrackCooldown(group) then
-                deadlines[key] = nil
-                if saved then saved[key] = nil end
+                if not saltStillCooling and not (group.item and saltTransferDelay) then
+                    deadlines[key] = nil
+                    if saved then saved[key] = nil end
+                end
             else
                 local remaining, unavailable = groupRemaining(group, uptime)
-                local deadline = deadlines[key]
+                if group.item then
+                    -- World transfers can expose stale item cooldown and inventory readings.
+                    if remaining and saltStillCooling then
+                        remaining = math.max(remaining, knownSaltEnd - now)
+                    elseif remaining == 0 and saltTransferDelay then
+                        remaining = nil
+                    end
+                    if saltStillCooling or saltTransferDelay then unavailable = nil end
+                end
                 if saved then
                     if remaining then
                         saved[key] = remaining > 0 and now + math.ceil(remaining) or 0
@@ -465,12 +505,15 @@ local function updateCooldowns()
     end
     if nextDeadline == scheduledCooldown then return end
     if cooldownTimer then cooldownTimer:Cancel() end
-    cooldownTimer, scheduledCooldown = nil, nextDeadline
+    cooldownTimer, scheduledCooldown = nil, nil
     if nextDeadline then
-        cooldownTimer = C_Timer.NewTimer(math.max(0.1, nextDeadline - GetServerTime()), function()
+        -- Recheck distant deadlines before they exceed the client timer's duration limit.
+        local delay = math.min(86400, math.max(0.1, nextDeadline - GetServerTime()))
+        cooldownTimer = C_Timer.NewTimer(delay, function()
             cooldownTimer, scheduledCooldown = nil, nil
             updateCooldowns()
         end)
+        scheduledCooldown = nextDeadline
     end
 end
 
@@ -484,7 +527,16 @@ end
 
 local active, nextActive = {}, {}
 hud:SetScript("OnMouseUp", function(_, button)
-    if button ~= "LeftButton" or unlocked then return end
+    if unlocked then return end
+    if button == "LeftButton" then
+        local id = clickableTracking()
+        if id then
+            local index = trackingEntries(id)
+            if index then safe(C_Minimap.SetTracking, index, true) end
+        end
+        return
+    end
+    if button ~= "RightButton" then return end
     if preview then
         preview:Cancel()
         preview = nil
@@ -564,11 +616,15 @@ local function update(event)
     end
     if sound then ping(db.sound) end
 end
-local function delayAlerts()
+local function delayAlerts(key, restart)
+    local delay = db[key]
+    local deadline = GetTime() + delay
+    if waiting and not restart and deadline <= alertDeadline then return end
     if waiting then waiting:Cancel() end
     waiting = nil
-    if db.delay > 0 then
-        waiting = C_Timer.NewTimer(db.delay, function()
+    if delay > 0 then
+        delayKey, alertDeadline = key, deadline
+        waiting = C_Timer.NewTimer(delay, function()
             waiting = nil
             update()
             render()
@@ -578,7 +634,7 @@ local function delayAlerts()
 end
 
 function Watch.Apply()
-    if waiting then delayAlerts() end
+    if waiting then delayAlerts(delayKey, true) end
     Watch.SetIconSize()
     update()
     updateCooldowns()
@@ -625,6 +681,40 @@ function Watch.Check()
         end
     end
 end
+local function linkReagentBag()
+    local reagent = Enum.BagIndex.ReagentBag
+    local backpack = Enum.BagIndex.Backpack
+    if not reagent or not ToggleBag or not OpenBag or not CloseBag
+        or not IsAnyStandardHeldBagOpen or not IsBagOpen then return end
+
+    hooksecurefunc("ToggleBag", function(bagID)
+        if db.linkReagentBag and plain(bagID) == backpack and not InCombatLockdown()
+            and not InputUtil.IsGamepadUIEnabled() and IsBagOpen(backpack)
+            and not IsBagOpen(reagent) and C_Container.GetContainerNumSlots(reagent) > 0 then
+            OpenBag(reagent)
+        end
+    end)
+
+    local closePending
+    EventRegistry:RegisterCallback("ContainerFrame.CloseBag", function(_, frame)
+        if not db.linkReagentBag or closePending then return end
+        local bagID = plain(frame:GetID())
+        if not bagID or bagID < backpack or bagID >= reagent
+            or InCombatLockdown() or InputUtil.IsGamepadUIEnabled() then return end
+        if not IsBagOpen(reagent) then return end
+
+        -- Wait for Blizzard to finish closing and updating its bag frames.
+        closePending = true
+        C_Timer.After(0, function()
+            closePending = nil
+            if db.linkReagentBag and not InCombatLockdown() and not InputUtil.IsGamepadUIEnabled()
+                and not IsAnyStandardHeldBagOpen() and IsBagOpen(reagent) then
+                CloseBag(reagent)
+            end
+        end)
+    end)
+end
+
 local events = CreateFrame("Frame")
 events:RegisterEvent("ADDON_LOADED")
 events:SetScript("OnEvent", function(self, event, addon, isReloadingUi)
@@ -640,11 +730,21 @@ events:SetScript("OnEvent", function(self, event, addon, isReloadingUi)
             for _, key in pairs(cooldownOptions) do db[key] = false end
         end
         db.cooldowns = nil
+        if not db.hudPositionMigrated then
+            -- Move the former default away from the class reminder icons.
+            if db.x == 0 and db.y == 160 then db.x = defaults.x end
+            db.hudPositionMigrated = true
+        end
         for key, value in pairs(defaults) do
             if db[key] == nil then db[key] = value end
         end
         db.iconSize = Watch.ClampNumber("iconSize", tonumber(db.iconSize) or defaults.iconSize)
-        db.delay = Watch.ClampNumber("delay", tonumber(db.delay) or defaults.delay)
+        local legacyDelay = tonumber(db.delay)
+        for _, key in ipairs({"loginDelay", "zoneDelay", "reviveDelay"}) do
+            local value = legacyDelay and legacyDelay ~= 3 and math.floor(legacyDelay) or tonumber(db[key])
+            db[key] = Watch.ClampNumber(key, value or defaults[key])
+        end
+        db.delay = nil
         db.raidWarningDuration = Watch.ClampNumber("raidWarningDuration",
             tonumber(db.raidWarningDuration) or defaults.raidWarningDuration)
         placeHUD()
@@ -660,11 +760,13 @@ events:SetScript("OnEvent", function(self, event, addon, isReloadingUi)
     end
     if event == "BAG_UPDATE_COOLDOWN" or event == "TRADE_SKILL_LIST_UPDATE"
         or event == "TRADE_SKILL_ITEM_CRAFTED_RESULT" or event == "PLAYER_REGEN_ENABLED" then
+        if event == "PLAYER_REGEN_ENABLED" then trackingBeforeCombat = visibleTracking() end
         queueCooldownUpdate()
         return
     end
     if event == "PLAYER_ENTERING_WORLD" then
         if addon or isReloadingUi then
+            linkReagentBag()
             announceReadyCooldowns = true
             cooldownLoginDelay = C_Timer.NewTimer(8, function()
                 cooldownLoginDelay = nil
@@ -680,9 +782,19 @@ events:SetScript("OnEvent", function(self, event, addon, isReloadingUi)
         end
     end
     local revived = event == "PLAYER_UNGHOST" or (event == "PLAYER_ALIVE" and not UnitIsDeadOrGhost("player"))
-    if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA"
-        or revived then
-        delayAlerts()
+    if event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+        if saltTransferDelay then saltTransferDelay:Cancel() end
+        saltTransferDelay = C_Timer.NewTimer(2, function()
+            saltTransferDelay = nil
+            queueCooldownUpdate()
+        end)
+    end
+    if event == "PLAYER_ENTERING_WORLD" then
+        delayAlerts(addon and "loginDelay" or "zoneDelay")
+    elseif event == "ZONE_CHANGED_NEW_AREA" then
+        delayAlerts("zoneDelay")
+    elseif revived then
+        delayAlerts("reviveDelay")
     end
     update(event)
     if revived then announceReadyCooldowns = true end

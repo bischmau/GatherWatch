@@ -1,4 +1,13 @@
-GatherWatch 1.0.14 for World of Warcraft: Forever
+GatherWatch 1.0.38 for World of Warcraft: Forever
+
+Valuable Target Drops has moved to Marketcraft.
+
+Bags
+Outside combat, clicking Blizzard's backpack opens the equipped reagent bag
+alongside it. Closing the last regular bag also closes the reagent bag.
+This applies to the mouse and keyboard interface.
+Link Reagent Bag is enabled by default. Change it in Gathering > Bags.
+The setting is saved per character and takes effect immediately.
 
 Commands
 /gw or /gatherwatch opens the searchable settings.
@@ -13,7 +22,9 @@ Gathering
 Automatic accepts either Find Minerals or Find Herbs. When both are available
 and inactive, the icon shows Find Minerals. Select a specific skill to require
 it or Off to disable mineral and herb reminders. Only learned professions and
-readable tracking states are checked. GatherWatch never switches tracking.
+readable tracking states are checked. Left-click a tracking alert to enable
+the indicated tracking mode. In combat, this requires the same tracking
+alert to have been visible before combat.
 
 Mining Pick and Skinning Knife checks are on by default. A carried Gnomish
 Army Knife covers both. Finkle's Skinner and Zulian Slicer count for Skinning.
@@ -47,13 +58,18 @@ after updating. These settings only control alerts.
 
 Notifications
 Open world, capital cities, dungeons, raids and PvP are enabled separately
-and start on. Alerts are hidden while dead. The default delay is three
-seconds after entering the world, changing zones or reviving (0–60 seconds).
+and start on. Alerts are hidden while dead. Tracking, tool and trainer alerts
+wait 4 seconds after login, 2 seconds after a zone change or UI reload, and
+0.55 seconds after revival by default. Each delay can be set to 0–60 seconds.
+The former 3-second setting moves to the new defaults. Other saved delays
+are copied to all three settings.
 Raid warnings and sound are on by default. Raid warnings are shown locally
 for six seconds by default (4–15 seconds). Cooldown chat alerts are on by
 default. Tracking, tool and trainer chat alerts are off by default.
-The icon starts at size 44, centered 160 units above the screen center.
-Left-click the locked icon to dismiss all visible warnings. Each returns
+The icon starts at size 44, 144 units left and 160 units above screen center.
+On update, the former default position moves to avoid overlapping class alerts.
+Custom positions elsewhere are kept.
+Right-click the locked icon to dismiss all visible warnings. Each returns
 if its condition clears and recurs or the area type changes. New warnings
 still appear. Use Test alert under Notifications to preview your enabled
 warning channels. Clicking the preview closes it.

@@ -75,7 +75,7 @@ local function numericInput(page, row, x, y, apply)
     control:SetSize(row.itemID and 115 or 70, 23)
     control:SetPoint("TOPLEFT", x, y)
     control:SetAutoFocus(false)
-    control:SetNumeric(not row.itemID)
+    control:SetNumeric(not row.itemID and not row.decimal)
     control:SetMaxLetters(row.itemID and 255 or 5)
     control:SetFontObject(GameFontHighlight)
     control:SetTextInsets(8, 8, 0, 0)
@@ -96,6 +96,7 @@ local function numericInput(page, row, x, y, apply)
     control:SetScript("OnEditFocusGained", sync)
     control:SetScript("OnEditFocusLost", function(self)
         local input = self:GetText()
+        if row.decimal then input = input:gsub(",", ".") end
         local value = tonumber(input)
         if row.itemID and not value then value = input == "" and 0 or tonumber(input:match("item:(%d+)")) end
         value = value or db[key]
@@ -301,6 +302,9 @@ function Watch.CreateOptions()
         {heading = "Gathering tools"},
         setting("pick", "Check Mining Pick"),
         setting("knife", "Check Skinning Knife"),
+        {heading = "Bags"},
+        setting("linkReagentBag", "Link Reagent Bag", nil,
+            "Opens the reagent bag with the backpack and closes it with the last regular bag outside combat."),
     }, {
         title = "Crafting Tools", restore = Watch.Apply,
         {heading = "Enchanting"},
@@ -325,8 +329,12 @@ function Watch.CreateOptions()
         setting("raid", "Raids"),
         setting("pvp", "Battlegrounds and arenas"),
         {heading = "Timing"},
-        {key = "delay", label = "Reminder delay (0–60 seconds)", numeric = true, apply = Watch.Apply,
-            hint = "After entering the world, changing zones or reviving."},
+        {key = "loginDelay", label = "Login delay (seconds)", numeric = true, apply = Watch.Apply,
+            hint = "After logging in. Default: 4 seconds (0–60)."},
+        {key = "zoneDelay", label = "Zone change delay (seconds)", numeric = true, apply = Watch.Apply,
+            hint = "After changing zones or reloading the UI. Default: 2 seconds (0–60)."},
+        {key = "reviveDelay", label = "Revival delay (seconds)", numeric = true, decimal = true, apply = Watch.Apply,
+            hint = "After reviving. Default: 0.55 seconds (0–60)."},
         {heading = "Alert channels"},
         setting("sound", "Play warning sound"),
         setting("raidWarning", "Show raid warning"),
